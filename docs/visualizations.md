@@ -5,6 +5,8 @@ flowcharts, interactive geometry and function graphs, physics/CS simulations, an
 Everything is rendered from **declarative data** by trusted components — no AI-generated images,
 and no AI-generated code is ever executed.
 
+These are the interactive visuals. For everyday writing, maths and sketches the tutor uses [the board](board.md).
+
 ## How it works, end to end
 
 1. **Prompting.** For text lessons, the engine appends `VISUALIZATION_GUIDE`
@@ -33,8 +35,8 @@ and no AI-generated code is ever executed.
    `/chat/history` endpoint returns them with each message.
 
 4. **Rendering.** The frontend (`frontend/src/components/viz/`) re-validates every spec
-   (`validate.ts`), and the lesson board (`SlideDeck`) turns each `[[viz:N]]` marker into its
-   own slide rendered by `VisualizationCard`, which looks up the renderer in the registry.
+   (`validate.ts`), and each visual gets a page of its own on [the board](board.md), rendered by
+   `VisualizationCard`, which looks up the renderer in the registry.
 
 ## Supported renderers
 
@@ -182,8 +184,9 @@ existing renderers for any subject.
 
 ## Limitations
 
-- **Voice lessons** stream live audio (Gemini Live) and cannot emit JSON blocks, so visuals
-  currently appear in text lessons only; markers are stripped from voice prompt history.
+- **Voice lessons** stream live audio (Gemini Live) and cannot emit JSON blocks, so these interactive
+  visuals appear in text lessons only; markers are stripped from voice prompt history. The tutor
+  does write, sketch and plot graphs on [the board](board.md) in voice lessons.
 - Mermaid diagrams are static (no step highlighting).
 - The p5/three template set is intentionally small and curated; broaden it template by template
   rather than accepting free-form drawing instructions.

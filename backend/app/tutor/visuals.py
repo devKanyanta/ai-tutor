@@ -22,6 +22,8 @@ from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
+from app.tutor.board import ItemScanner
+
 logger = logging.getLogger(__name__)
 
 # --------------------------------------------------------------------------- limits
@@ -451,9 +453,9 @@ MARKER = "[[viz:{n}]]"
 MARKER_RE = re.compile(r"\[\[viz:(\d+)\]\]")
 
 # Opens on a newline or directly on same-line JSON; a bare "```viz" at the buffer's end stays held
-# back (it may still be growing into "```visualization").
-_FENCE_OPEN = re.compile(r"```(?:visualisation|visualization|viz)[ \t]*(?:\r?\n|(?=\{))")
-_FENCE_WORDS = ("```visualisation", "```visualization", "```viz")
+# back (it may still be growing into "```visualization"). ```board blocks hold teaching-board items.
+_FENCE_OPEN = re.compile(r"```(visualisation|visualization|viz|board)[ \t]*(?:\r?\n|(?=[\[{]))")
+_FENCE_WORDS = ("```visualisation", "```visualization", "```viz", "```board")
 
 
 class VizStreamFilter:
@@ -461,11 +463,16 @@ class VizStreamFilter:
     Feeds on streamed token text. Plain text passes through; ```viz fenced blocks are held back,
     parsed and validated. Each valid block becomes a ("viz", spec) event and a [[viz:N]] marker in
     the text; invalid blocks disappear without reaching the student.
+
+    A ```board block becomes one ("board", [raw_item, ...]) event when it closes. Blocks are short, so the
+    tutor still starts drawing right away. The caller validates the items (board.BoardState).
     """
 
     def __init__(self):
         self._buf = ""
         self._in_block = False
+        self._board: Optional[ItemScanner] = None  # set while inside a ```board block
+        self._items: List[Any] = []                # items read from that block so far
         self.visuals: List[Dict[str, Any]] = []
 
     def _finish_block(self, body: str) -> List[Tuple[str, Any]]:
@@ -485,11 +492,27 @@ class VizStreamFilter:
         # The spec goes out before its marker so the UI already holds it when the marker renders.
         return [("viz", spec), ("text", f"\n\n{marker}\n\n")]
 
+    def _finish_board(self) -> List[Tuple[str, Any]]:
+        items, self._items, self._board = self._items, [], None
+        return [("board", items)] if items else []
+
     def feed(self, chunk: str) -> List[Tuple[str, Any]]:
-        """Returns an ordered list of ("text", str) and ("viz", spec) events."""
+        """Returns an ordered list of ("text", str), ("viz", spec) and ("board", items) events."""
         self._buf += chunk
         events: List[Tuple[str, Any]] = []
         while True:
+            if self._board:
+                end = self._buf.find("```")
+                # Keep a trailing backtick or two back: they may be the start of the closing fence.
+                cut = end if end >= 0 else len(self._buf) - (len(self._buf) - len(self._buf.rstrip("`")))
+                self._items.extend(self._board.feed(self._buf[:cut]))
+                self._buf = self._buf[cut:]
+                if end < 0:
+                    return events
+                self._buf = self._buf[3:]
+                events.extend(self._finish_board())
+                events.append(("text", "\n\n"))  # prose on either side of the block stays separate paragraphs
+                continue
             if self._in_block:
                 end = self._buf.find("```")
                 if end < 0:
@@ -502,7 +525,10 @@ class VizStreamFilter:
                 before, self._buf = self._buf[:match.start()], self._buf[match.end():]
                 if before:
                     events.append(("text", before))
-                self._in_block = True
+                if match.group(1) == "board":
+                    self._board = ItemScanner()
+                else:
+                    self._in_block = True
                 continue
             # Emit what cannot still become a fence opener: hold back any suffix that is a prefix
             # of "```viz...\n" (the fence may arrive split across tokens).
@@ -525,7 +551,10 @@ class VizStreamFilter:
     def flush(self) -> List[Tuple[str, Any]]:
         """End of stream: close an unterminated block (the model may omit the final fence)."""
         events: List[Tuple[str, Any]] = []
-        if self._in_block:
+        if self._board:
+            events.extend(self._finish_board())
+            self._buf = ""
+        elif self._in_block:
             events.extend(self._finish_block(self._buf))
             self._buf = ""
         elif self._buf:
@@ -541,20 +570,13 @@ def strip_markers(text: str) -> str:
 
 # --------------------------------------------------------------------------- prompting
 VISUALIZATION_GUIDE = """
-=== VISUAL TEACHING TOOL ===
-This is a TEXT lesson: besides reading your words, the student is watching a lesson board that can
-display diagrams, graphs, animations and interactive simulations that you describe as data. You are
-EXPECTED to use this tool whenever the current point involves anything visual or structural: a
-process, a diagram-friendly structure, a graph or function, a geometric idea, an algorithm, a
-physical experiment, sets and their relationships, data flow. A lesson step like that should
-normally include exactly one visual. Skip it only for points that are purely verbal, and never use
-more than 2 in one turn.
+=== INTERACTIVE VISUALS ===
+The board is your everyday tool. When the student would learn more by exploring something themselves, you can also
+show ONE interactive visual: a graph with sliders, a movable geometric figure, a physics or sorting simulation, a 3D
+scene, or a large flowchart. It opens on its own page of the board, so put it at the END of your explanation, at most
+one per turn, and never to repeat something you have already sketched on the board. Like board blocks it is data, never read aloud.
 
-IMPORTANT: a visual block is machine data for the board. It is NEVER read aloud, so it is exempt
-from every spoken-style rule above (the no-markdown, no-tables, natural-speech rules apply to your
-prose only). Emitting the block does not make your reply robotic; the student just sees a diagram.
-
-To show a visual, write your explanation normally and append a fenced block, exactly like:
+Append a fenced block, exactly like:
 
 ```viz
 {"renderer": "svg", "title": "...", "description": "...", "config": {...}}
@@ -602,5 +624,5 @@ Renderers and their "config":
    - "shapes": shapes:[{"type":"cube","size":2,"position":[0,0,0],"color":"teal","label":"..."}]
 
 A block that does not follow these schemas is discarded, so follow them exactly.
-=== END VISUAL TEACHING TOOL ===
+=== END INTERACTIVE VISUALS ===
 """

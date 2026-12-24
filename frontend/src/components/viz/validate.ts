@@ -1,4 +1,5 @@
 import type { VisualizationSpec, VizStep, VizRenderer } from './types';
+import type { AudioCue, BoardItem } from '../board/types';
 
 /**
  * Defensive re-validation of visualization specs on the client. The backend already validates
@@ -91,21 +92,31 @@ export function stripMarkers(text: string): string {
   return text.replace(VIZ_MARKER_ALL, '').trim();
 }
 
+interface TurnContent {
+  content: string;
+  visuals?: VisualizationSpec[];
+  board?: BoardItem[];
+  cues?: (AudioCue | null)[];
+}
+
 /**
- * Join two assistant messages into one turn, re-numbering the second message's [[viz:N]]
- * markers so they keep pointing at the right spec in the combined visuals array.
+ * Join two assistant messages into one turn, re-numbering the second message's [[viz:N]] markers and
+ * board items so they keep pointing at the right visual and the right words in the combined turn.
  */
-export function joinTurnContent(
-  prev: { content: string; visuals?: VisualizationSpec[] },
-  next: { content: string; visuals?: VisualizationSpec[] },
-  separator: string,
-): { content: string; visuals: VisualizationSpec[] } {
+export function joinTurnContent(prev: TurnContent, next: TurnContent, separator: string): Required<TurnContent> {
   const offset = prev.visuals?.length ?? 0;
   const shifted = offset === 0
     ? next.content
     : next.content.replace(VIZ_MARKER_ALL, (_, n) => `[[viz:${Number(n) + offset}]]`);
+  const lead = prev.content.length + separator.length;
+  const prevBoard = prev.board ?? [], nextBoard = next.board ?? [];
   return {
     content: `${prev.content}${separator}${shifted}`,
     visuals: [...(prev.visuals ?? []), ...(next.visuals ?? [])],
+    board: [
+      ...prevBoard,
+      ...nextBoard.map((item) => ({ ...item, at: (item.at ?? 0) + lead, ...(item.op === 'figure' ? { viz: item.viz + offset } : {}) })),
+    ],
+    cues: [...prevBoard.map((_, i) => prev.cues?.[i] ?? null), ...nextBoard.map((_, i) => next.cues?.[i] ?? null)],
   };
 }

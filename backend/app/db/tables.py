@@ -143,6 +143,7 @@ messages = Table(
     Column("content", Text, nullable=False),
     Column("sources", Text),  # JSON array of source references
     Column("visuals", Text),  # JSON array of validated visualization specs (see app/tutor/visuals.py)
+    Column("board", Text),  # JSON array of what the tutor wrote and drew on the board (see app/tutor/board.py)
     _created(),
     Index("idx_messages_session", "session_id", "seq"),
 )

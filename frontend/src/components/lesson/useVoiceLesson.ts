@@ -1,14 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { BASE_URL, getUserToken } from '../../services/api';
 import type { LessonState } from '../../types';
+import type { AudioCue } from '../board/types';
+import type { CueState } from '../board/usePlayback';
 
 export interface VoiceLessonEvent {
-  type: 'transcript' | 'assistant_text' | 'sources' | 'turn_complete' | 'status' | 'lesson';
+  type: 'transcript' | 'assistant_text' | 'sources' | 'turn_complete' | 'status' | 'lesson' | 'board';
   message?: string;
   lesson?: LessonState;
   role?: 'user';
   content?: string;
   message_id?: string;
+  /** `board`: one thing to draw, and the moment in the tutor's audio to draw it. */
+  item?: unknown;
+  cue?: AudioCue;
   sources?: Array<{
     document_id: string;
     filename: string;
@@ -31,6 +36,7 @@ export type Pace = keyof typeof PACE_RATES;
 export type VoiceStatus = 'idle' | 'connecting' | 'listening' | 'error';
 
 interface TurnAudio {
+  id: number;          // which tutor turn this is, so board items can say when they are due
   scheduled: number;   // seconds of tutor audio received this turn
   playedBase: number;  // seconds already played in earlier uninterrupted runs
   runStart: number;    // playback-context time the current run began
@@ -39,7 +45,8 @@ interface TurnAudio {
   frozen: number | null; // fraction to hold after an interruption
   textSince: number;   // wall-clock ms when this turn's text started (fallback if no audio arrives)
 }
-const newTurnAudio = (): TurnAudio => ({ scheduled: 0, playedBase: 0, runStart: 0, runEnd: 0, ended: false, frozen: null, textSince: Date.now() });
+let turnCounter = 0;
+const newTurnAudio = (): TurnAudio => ({ id: ++turnCounter, scheduled: 0, playedBase: 0, runStart: 0, runEnd: 0, ended: false, frozen: null, textSince: Date.now() });
 
 /** Live audio levels (0..1) read by the orb animation every frame without re-rendering React. */
 export interface VoiceLevels { mic: number; tutor: number }
@@ -293,8 +300,10 @@ export function useVoiceLesson({ sessionId, onEvent, onActiveChange }: VoiceLess
             cutPlayback();
           } else if (packet.type === 'transcript' || packet.type === 'assistant_text' ||
                      packet.type === 'sources' || packet.type === 'turn_complete' ||
-                     packet.type === 'status' || packet.type === 'lesson') {
-            if (packet.type === 'assistant_text' && turnAudioRef.current.ended) turnAudioRef.current = newTurnAudio();
+                     packet.type === 'status' || packet.type === 'lesson' || packet.type === 'board') {
+            if ((packet.type === 'assistant_text' || packet.type === 'board') && turnAudioRef.current.ended) turnAudioRef.current = newTurnAudio();
+            // The tutor draws at the point it has reached in its speech, which is ahead of what has been heard.
+            if (packet.type === 'board') packet.cue = { turn: turnAudioRef.current.id, seconds: turnAudioRef.current.scheduled };
             if (packet.type === 'turn_complete') { turnAudioRef.current.ended = true; discardAudioRef.current = false; }
             onEventRef.current(packet as unknown as VoiceLessonEvent);
           }
@@ -425,6 +434,17 @@ export function useVoiceLesson({ sessionId, onEvent, onActiveChange }: VoiceLess
     return Math.min(1, (turn.playedBase + run) / turn.scheduled);
   }
 
+  /** Whether the voice has reached the moment a board item belongs to. */
+  function getCueState(cue: AudioCue): CueState {
+    const turn = turnAudioRef.current;
+    const context = playbackContextRef.current;
+    // The voice has moved on, stopped or been interrupted: finish the drawing at once.
+    if (cue.turn !== turn.id || !context || turn.frozen !== null) return 'now';
+    if (cue.seconds <= 0) return 'draw';
+    const run = Math.min(Math.max(context.currentTime - turn.runStart, 0), turn.runEnd - turn.runStart);
+    return turn.playedBase + run >= cue.seconds - 0.05 ? 'draw' : 'wait';
+  }
+
   /** Fade out and drop everything queued for playback (used for interruptions). */
   function cutPlayback() {
     resamplerRef.current = { pos: 0, prev: 0 };
@@ -463,5 +483,5 @@ export function useVoiceLesson({ sessionId, onEvent, onActiveChange }: VoiceLess
 
   const setPace = (pace: Pace) => { paceRef.current = PACE_RATES[pace]; };
 
-  return { status, error, start, stop, sendText, levelsRef, getSpeechProgress, setPace, interrupt };
+  return { status, error, start, stop, sendText, levelsRef, getSpeechProgress, getCueState, setPace, interrupt };
 }

@@ -16,7 +16,7 @@ from app.tutor.prompts import (
     is_simple_greeting,
     tutor_persona_block,
 )
-from app.tutor import course, lesson, visuals
+from app.tutor import board, course, lesson, visuals
 from app.tutor.memory import memory
 
 logger = logging.getLogger(__name__)
@@ -39,7 +39,7 @@ class TutorEngine:
     async def stream_response(self, session_id: str, user_message: str, opening: bool = False) -> AsyncGenerator[Dict[str, Any], None]:
         """
         Stream tutor response via Server-Sent Events (SSE).
-        Yields dictionaries with event types: 'sources', 'token', 'done', 'error'.
+        Yields dictionaries with event types: 'sources', 'token', 'board', 'visualization', 'done', 'error'.
 
         With opening=True there is no student message: the tutor speaks first and starts (or resumes)
         the student's course lesson instead of asking what to study.
@@ -243,23 +243,15 @@ class TutorEngine:
         # Tell the UI where the lesson is (phase, step, plan) as soon as it is known.
         yield {"type": "lesson", "lesson": lesson.public_state(session_id)}
 
-        # On teaching and practice steps, actively ask for a visual (the guide alone is too easy
-        # for the model to ignore next to the spoken-style rules). Text lessons only; the voice
-        # path never sees this prompt.
-        viz_nudge = ""
-        if any(phase in prep.directive for phase in ("PHASE 2 of 4 - LEARN", "PHASE 3 of 4 - PRACTICE")):
-            viz_nudge = (
-                "\nVISUAL: if this step involves any process, structure, graph, geometric idea, "
-                "algorithm, experiment or relationships between things, include ONE ```viz block "
-                "after your explanation (see VISUAL TEACHING TOOL). Choose the renderer that fits "
-                "best; prefer interactive ones (jsxgraph, simulation) when the student could "
-                "explore by changing something."
-            )
+        # What the student can already see on the board, so the tutor can build on it or point back at it.
+        board_state = board.load_board(past_turns)
+
         full_prompt = (
             f"{SOCRATIC_TUTOR_SYSTEM_PROMPT}\n"
-            f"{visuals.VISUALIZATION_GUIDE}\n"
+            f"{board.TEXT_GUIDE}\n{visuals.VISUALIZATION_GUIDE}\n"
             f"{tutor_persona_block(tutor)}\n"
-            f"[LESSON DIRECTIVE - follow this exactly for this turn]\n{prep.directive}{viz_nudge}\n[END LESSON DIRECTIVE]\n\n"
+            f"[LESSON DIRECTIVE - follow this exactly for this turn]\n{prep.directive}{board.text_nudge(prep.directive)}\n[END LESSON DIRECTIVE]\n\n"
+            f"[THE BOARD RIGHT NOW]\n{board_state.summary()}\n[END BOARD]\n\n"
             f"[CURRICULUM CONTEXT START]\n{context_text}\n[CURRICULUM CONTEXT END]\n\n"
         )
         if past_turns:
@@ -270,26 +262,40 @@ class TutorEngine:
 
         full_prompt += (
             f"Student: {user_message}\n"
-            f"AI Tutor (follow the lesson directive; spoken cadence for prose; a ```viz block when "
-            f"the step suits one; max 1 question):"
+            f"AI Tutor (follow the lesson directive; spoken cadence for prose; ```board blocks before the "
+            f"parts they illustrate; max 1 question):"
         )
 
         full_response_text = ""
-        # The model may interleave ```viz blocks (declarative visualization instructions) with its
-        # prose. The filter validates them, swaps each for a [[viz:N]] marker in the text, and we
-        # forward the validated spec to the UI as its own event. Invalid blocks are dropped.
+        # The model interleaves ```board blocks (things to write and draw) and the odd ```viz block (an
+        # interactive visual) with its prose. Both are validated here and sent to the UI as their own events;
+        # anything invalid is dropped. A visual also leaves a [[viz:N]] marker in the text and gets a page of
+        # its own on the board.
         viz_filter = visuals.VizStreamFilter()
         viz_count = 0
+        board_items: List[Dict[str, Any]] = []
+
+        def draw(raw):
+            items = board.apply_all(board_state, raw, at=len(full_response_text))
+            board_items.extend(items)
+            return [{"type": "board", "item": item} for item in items]
 
         def viz_events(parts):
             nonlocal full_response_text, viz_count
             out = []
             for kind, payload in parts:
                 if kind == "text":
+                    if not full_response_text:
+                        payload = payload.lstrip()  # so board offsets match the saved (stripped) message
+                        if not payload:
+                            continue
                     full_response_text += payload
                     out.append({"type": "token", "content": payload})
+                elif kind == "board":
+                    out.extend(draw(payload))
                 else:
                     out.append({"type": "visualization", "index": viz_count, "spec": payload})
+                    out.extend(draw({"op": "figure", "viz": viz_count, "title": payload.get("title", "")}))
                     viz_count += 1
             return out
 
@@ -304,7 +310,7 @@ class TutorEngine:
                         contents=full_prompt,
                         config=types.GenerateContentConfig(
                             temperature=0.3,
-                            max_output_tokens=3500,
+                            max_output_tokens=5000,
                         )
                     )
                     async for chunk in response:
@@ -317,8 +323,8 @@ class TutorEngine:
                 except Exception as e:
                     gemini_error = e
                     logger.warning(f"Gemini attempt {attempt+1} failed: {e}")
-                    if full_response_text:
-                        # Text was already shown to the student; retrying would duplicate it.
+                    if full_response_text or board_items:
+                        # The student has already seen part of this reply; retrying would duplicate it.
                         break
                     if attempt < 2:
                         await asyncio.sleep(2 ** attempt)  # Exponential backoff: 1s, 2s
@@ -347,7 +353,8 @@ class TutorEngine:
             role="assistant",
             content=full_response_text.strip(),
             sources=sources,
-            visuals=viz_filter.visuals or None
+            visuals=viz_filter.visuals or None,
+            board=board_items or None
         )
 
         yield {"type": "done", "message_id": msg_id, "session_id": session_id}

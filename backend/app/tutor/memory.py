@@ -52,18 +52,20 @@ class ConversationMemory:
         role: str,
         content: str,
         sources: Optional[List[Dict[str, Any]]] = None,
-        visuals: Optional[List[Dict[str, Any]]] = None
+        visuals: Optional[List[Dict[str, Any]]] = None,
+        board: Optional[List[Dict[str, Any]]] = None
     ) -> str:
         """Save a message to the database, anonymizing PII before persisting (SEC-01)."""
         clean_content = anonymize_text(content)
         msg_id = str(uuid.uuid4())
         sources_json = json.dumps(sources) if sources else None
         visuals_json = json.dumps(visuals) if visuals else None
+        board_json = json.dumps(board) if board else None
 
         with get_db() as db:
             db.execute(
-                "INSERT INTO messages (id, session_id, role, content, sources, visuals) VALUES (?, ?, ?, ?, ?, ?)",
-                (msg_id, session_id, role, clean_content, sources_json, visuals_json)
+                "INSERT INTO messages (id, session_id, role, content, sources, visuals, board) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (msg_id, session_id, role, clean_content, sources_json, visuals_json, board_json)
             )
             db.execute(
                 "UPDATE sessions SET last_active = CURRENT_TIMESTAMP WHERE id = ?",
@@ -84,7 +86,7 @@ class ConversationMemory:
         with get_db() as db:
             rows = db.execute(
                 """
-                SELECT seq, id, role, content, sources, visuals, created_at
+                SELECT seq, id, role, content, sources, visuals, board, created_at
                 FROM messages
                 WHERE session_id = ? 
                 ORDER BY seq DESC 
@@ -100,6 +102,10 @@ class ConversationMemory:
                 visuals_val = json.loads(r["visuals"]) if r["visuals"] else []
             except ValueError:
                 visuals_val = []
+            try:
+                board_val = json.loads(r["board"]) if r["board"] else []
+            except ValueError:
+                board_val = []
             messages.append({
                 "seq": r["seq"],
                 "id": r["id"],
@@ -107,6 +113,7 @@ class ConversationMemory:
                 "content": r["content"],
                 "sources": sources_val,
                 "visuals": visuals_val,
+                "board": board_val,
                 "created_at": str(r["created_at"])
             })
         return messages

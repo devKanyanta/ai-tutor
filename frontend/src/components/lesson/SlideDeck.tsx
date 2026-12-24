@@ -1,10 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, ThumbsDown, ThumbsUp, ArrowUpRight, FileText } from 'lucide-react';
 import type { Message } from '../../types';
 import { MarkdownBoard } from './MarkdownBoard';
 import { toSlides } from './slides';
 import { VisualizationCard } from '../viz/VisualizationCard';
 import { markerIndex, stripMarkers } from '../viz/validate';
+import { toEntries } from '../board/entries';
+import { usePlayback, type CueState } from '../board/usePlayback';
+import { WordsPanel } from '../board/WordsPanel';
+import type { AudioCue } from '../board/types';
+
+const Board = lazy(() => import('../board/Board'));
 
 interface SlideDeckProps {
   turns: Message[];            // tutor turns only, oldest first
@@ -12,6 +18,8 @@ interface SlideDeckProps {
   thinking: boolean;           // waiting for the first words
   thinkingLabel?: string;      // e.g. "Planning your lesson…"
   followLive: boolean;         // jump to the newest slide as it appears (voice)
+  speaking?: boolean;          // the tutor's voice is still catching up with its words
+  cueState?: (cue: AudioCue) => CueState;  // voice: is it time to draw this yet?
   starters: { title: string; text: string }[];
   disabled: boolean;
   checkpoint?: string;         // phase the tutor is asking permission to start, e.g. "Practice"
@@ -30,7 +38,7 @@ const PROSE_SIZE = 'text-[1.4rem] sm:text-[1.9rem] leading-[1.4]';
 const LONG_SIZE = 'text-[1.1rem] sm:text-[1.4rem] leading-[1.5]';
 
 export const SlideDeck: React.FC<SlideDeckProps> = ({
-  turns, streaming, thinking, thinkingLabel, followLive, starters, disabled, checkpoint, onAsk, onFeedback,
+  turns, streaming, thinking, thinkingLabel, followLive, speaking = false, cueState, starters, disabled, checkpoint, onAsk, onFeedback,
 }) => {
   // Navigation resets automatically whenever a new tutor turn arrives.
   const [nav, setNav] = useState<{ turnCount: number; turn: number | null; slide: number | null; dir: 'next' | 'prev' }>(
@@ -55,6 +63,14 @@ export const SlideDeck: React.FC<SlideDeckProps> = ({
     if (vizIdx !== null) return <VisualizationCard spec={turn?.visuals?.[vizIdx]} />;
     return turn?.plain ? <div className="md-board"><p className="whitespace-pre-wrap">{text}</p></div> : <MarkdownBoard content={stripMarkers(text) || text} />;
   };
+
+  // Once the tutor has drawn something, the board takes the stage and its words move underneath.
+  const entries = useMemo(() => toEntries(turns), [turns]);
+  const playback = usePlayback(entries, cueState);
+  const onBoard = entries.length > 0;
+  const [boardControls, setBoardControls] = useState<HTMLElement | null>(null);
+  const drawnEntry = playback.drawing ? entries[playback.drawing.index] : undefined;
+  const drawingAt = drawnEntry && drawnEntry.turn === turnIdx ? drawnEntry.item.at ?? 0 : null;
 
   const go = (delta: number) => {
     const next = slideIdx + delta;
@@ -89,7 +105,7 @@ export const SlideDeck: React.FC<SlideDeckProps> = ({
       aria-label="Lesson board"
       onTouchStart={(e) => { touchX.current = e.touches[0].clientX; }}
       onTouchEnd={(e) => {
-        if (touchX.current === null) return;
+        if (touchX.current === null || onBoard) return;
         const dx = e.changedTouches[0].clientX - touchX.current;
         touchX.current = null;
         if (Math.abs(dx) > 50) go(dx < 0 ? 1 : -1);
@@ -98,14 +114,14 @@ export const SlideDeck: React.FC<SlideDeckProps> = ({
       <div className="pointer-events-none absolute inset-3 rounded-lg border border-white/10 sm:inset-5" aria-hidden="true" />
 
       {/* Header */}
-      <div className="relative flex shrink-0 items-center justify-between px-7 pb-1 pt-6 text-xs text-[#c3cbdb] sm:px-12 sm:pt-9">
+      <div className="relative flex shrink-0 items-center justify-between px-7 pb-1 pt-6 short:pt-4 text-xs text-[#c3cbdb] sm:px-12 sm:pt-9">
         <div className="flex items-center gap-1">
           {turn ? (
             <>
               <button onClick={() => goTurn(-1)} disabled={turnIdx === 0} className="rounded p-1 hover:bg-white/10 disabled:opacity-30" aria-label="Previous explanation">
                 <ChevronLeft className="h-4 w-4" />
               </button>
-              <span className="tabular-nums">Explanation {turnIdx + 1} of {turns.length}</span>
+              <span className="whitespace-nowrap tabular-nums">Explanation {turnIdx + 1} of {turns.length}</span>
               <button onClick={() => goTurn(1)} disabled={turnIdx === latest} className="rounded p-1 hover:bg-white/10 disabled:opacity-30" aria-label="Next explanation">
                 <ChevronRight className="h-4 w-4" />
               </button>
@@ -119,14 +135,36 @@ export const SlideDeck: React.FC<SlideDeckProps> = ({
             <span className="dot-pulse flex gap-1" aria-hidden="true">
               <span className="h-1.5 w-1.5 rounded-full bg-mark-300" /><span className="h-1.5 w-1.5 rounded-full bg-mark-300" /><span className="h-1.5 w-1.5 rounded-full bg-mark-300" />
             </span>
-            {thinkingLabel ?? 'Preparing the next idea'}
+            <span className={onBoard ? 'hidden sm:inline' : ''}>{thinkingLabel ?? 'Preparing the next idea'}</span>
           </span>
         )}
-        {slides.length > 0 && <span className="tabular-nums">Slide {slideIdx + 1} / {slides.length}{isLive ? ' · live' : ''}</span>}
+        {onBoard && <div ref={setBoardControls} />}
+        {!onBoard && slides.length > 0 && <span className="tabular-nums">Slide {slideIdx + 1} / {slides.length}{isLive ? ' · live' : ''}</span>}
       </div>
 
-      {/* Stage */}
-      <div className="board-scroll relative flex min-h-0 flex-1 items-center overflow-y-auto px-8 py-4 sm:px-16 lg:px-24" aria-live="polite">
+      {/* Stage: the board with the tutor's words under it... */}
+      {onBoard && (
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <div className="min-h-0 flex-1 px-3 sm:px-7">
+            <Suspense fallback={null}>
+              <Board
+                entries={entries}
+                playback={playback}
+                figureSpec={(t, viz) => turns[t]?.visuals?.[viz]}
+                focusTurn={turnIdx === latest ? null : turnIdx}
+                turnCount={turns.length}
+                controls={boardControls}
+              />
+            </Suspense>
+          </div>
+          <div className="mx-3 h-[30%] max-h-56 min-h-24 shrink-0 short:min-h-16 border-t border-white/10 sm:mx-5">
+            {turn && <WordsPanel key={turnIdx} content={turn.content} plain={!!turn.plain} drawingAt={drawingAt} live={isLive || (speaking && turnIdx === latest)} />}
+          </div>
+        </div>
+      )}
+
+      {/* ...or, before anything is drawn, the words on their own */}
+      {!onBoard && <div className="board-scroll relative flex min-h-0 flex-1 items-center overflow-y-auto px-8 py-4 sm:px-16 lg:px-24" aria-live="polite">
         {!turn && !thinking && (
           <div className="anim-fade-in mx-auto w-full max-w-2xl">
             <h2 className="text-3xl font-semibold text-white sm:text-5xl">{starters.length ? 'What shall we study today?' : 'Your lesson is ready when you are'}</h2>
@@ -179,7 +217,7 @@ export const SlideDeck: React.FC<SlideDeckProps> = ({
             </div>
           </div>
         )}
-      </div>
+      </div>}
 
       {showSources && turn && (
         <div className="board-scroll anim-rise relative mx-7 mb-2 max-h-40 shrink-0 space-y-2 overflow-y-auto rounded-lg bg-black/25 p-3 text-xs text-[#d5dbe7] sm:mx-12">
@@ -190,8 +228,8 @@ export const SlideDeck: React.FC<SlideDeckProps> = ({
       )}
 
       {/* Footer */}
-      <div className="relative shrink-0 space-y-3 px-7 pb-7 pt-2 sm:px-12 sm:pb-10">
-        {slides.length > 1 && (
+      <div className={`relative shrink-0 space-y-3 px-7 pt-2 sm:px-12 sm:pb-10 ${onBoard ? 'pb-5 short:pb-4' : 'pb-7'}`}>
+        {!onBoard && slides.length > 1 && (
           <div className="flex items-center justify-center gap-3">
             <button onClick={() => go(-1)} disabled={slideIdx === 0} className="rounded-full border border-white/20 p-2 transition-colors hover:bg-white/10 disabled:opacity-25" aria-label="Previous slide">
               <ChevronLeft className="h-4 w-4" />
@@ -215,8 +253,9 @@ export const SlideDeck: React.FC<SlideDeckProps> = ({
         )}
 
         {turn && (
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className={`flex items-center justify-between gap-x-4 gap-y-2 text-xs ${onBoard ? 'sm:flex-wrap' : 'flex-wrap'}`}>
+            {/* Under the board, phones get one row that scrolls sideways, to leave the height to the drawing. */}
+            <div className={`flex min-w-0 items-center gap-2 ${onBoard ? 'no-scrollbar overflow-x-auto whitespace-nowrap max-sm:*:shrink-0 sm:flex-wrap' : 'flex-wrap'}`}>
               {sourceNames.length > 0 && !isLive && (
                 <button
                   onClick={() => setShowSources((v) => !v)}

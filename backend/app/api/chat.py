@@ -19,7 +19,7 @@ from app.core.security import anonymize_text
 from app.db.database import get_db
 from app.db.models import ChatRequest, FeedbackRequest, FeedbackResponse, NewSessionRequest, OpenRequest, TutorResponse
 from app.rag.retriever import retriever
-from app.tutor import course, lesson, visuals
+from app.tutor import board, course, lesson, visuals
 from app.tutor.engine import tutor_engine
 from app.tutor.memory import memory
 from app.tutor.prompts import SOCRATIC_TUTOR_SYSTEM_PROMPT, tutor_persona_block
@@ -71,7 +71,9 @@ async def voice_lesson(websocket: WebSocket, session_id: str):
         return
     tutor_id = tutor["id"]
     retrieve = retriever.for_tutor(tutor_id)
-    recent_messages = memory.get_recent_messages(session_id)[-10:]
+    all_recent = memory.get_recent_messages(session_id)
+    board_state = board.load_board(all_recent)
+    recent_messages = all_recent[-10:]
     history_context = ""
     if recent_messages:
         history_lines = [
@@ -88,6 +90,7 @@ async def voice_lesson(websocket: WebSocket, session_id: str):
         f"{SOCRATIC_TUTOR_SYSTEM_PROMPT}\n\n"
         f"{tutor_persona_block(tutor)}\n"
         f"{history_context}"
+        f"{board.VOICE_GUIDE}\n[THE BOARD RIGHT NOW]\n{board_state.summary()}\n[END BOARD]\n\n"
         "You are in a real-time spoken lesson. Speak naturally and clearly. "
         "LESSON PROTOCOL: after each of your turns the system sends you a private LESSON BRIEFING with your script "
         "for your next reply. Follow it exactly, in your own natural spoken words, and nothing more. Never teach, "
@@ -121,8 +124,10 @@ async def voice_lesson(websocket: WebSocket, session_id: str):
         "output_audio_transcription": {},
         "system_instruction": system_instruction,
         "tools": [{
-            "function_declarations": [{
+            "function_declarations": [board.draw_tool(), {
                 "name": "search_curriculum",
+                # Gemini 3.8 Live no longer waits for tools by default; this one must finish before the tutor answers.
+                "behavior": "BLOCKING",
                 "description": f"Search {tutor['name']}'s course materials for context to answer their current course-related turn.",
                 "parameters": {
                     "type": "OBJECT",
@@ -204,11 +209,25 @@ async def voice_lesson(websocket: WebSocket, session_id: str):
 
     async def forward_tutor(session: Any) -> None:
         assistant_text = ""
+        board_items: list[dict[str, Any]] = []   # drawn since the last saved tutor message
         current_sources = []
         saved_assistant_turn = False
         awaiting_commit = False      # a briefing was sent; advance the lesson when the tutor starts replying
         last_briefed_count = -1      # assistant-message count at the last briefing (avoids duplicates)
         prepared: Optional[asyncio.Task] = None  # next briefing, built while the tutor is still speaking
+
+        def save_turn() -> str:
+            """Keep what the tutor has said and drawn this turn."""
+            nonlocal assistant_text, board_items
+            message_id = memory.add_message(
+                session_id=session_id,
+                role="assistant",
+                content=assistant_text.strip(),
+                sources=current_sources,
+                board=board_items or None,
+            )
+            assistant_text, board_items = "", []
+            return message_id
 
         def prepare_briefing() -> None:
             """Start building the script for the tutor's NEXT turn now, so it is ready the moment this turn ends."""
@@ -231,6 +250,7 @@ async def voice_lesson(websocket: WebSocket, session_id: str):
                 text = await task
                 if text:
                     text = text.replace("[LESSON BRIEFING", f"[LESSON BRIEFING #{count} - replaces all earlier briefings", 1)
+                    text += board.voice_nudge(text)
                     await session.send_client_content(
                         turns=types.Content(role="user", parts=[types.Part(text=text)]),
                         turn_complete=False,
@@ -259,156 +279,172 @@ async def voice_lesson(websocket: WebSocket, session_id: str):
             await asyncio.to_thread(lesson.commit_turn, session_id, memory.trailing_user_text(session_id))
             prepare_briefing()
             await websocket.send_json({"type": "lesson", "lesson": lesson.public_state(session_id)})
-        async for response in receive_forever(session):
-            content = response.server_content
-            if content:
-                if content.interrupted:
-                    await websocket.send_json({"type": "interrupted"})
-                    if assistant_text.strip():
-                        message_id = memory.add_message(
-                            session_id=session_id,
-                            role="assistant",
-                            content=assistant_text.strip(),
-                            sources=current_sources,
-                        )
-                        await websocket.send_json({
-                            "type": "turn_complete",
-                            "message_id": message_id,
-                        })
-                        saved_assistant_turn = True
-                        await briefed_in_time()
-                    assistant_text = ""
-                    current_sources = []
 
-                if content.input_transcription and content.input_transcription.text:
-                    student_text = content.input_transcription.text.strip()[:4000]
-                    if student_text:
-                        message_id = memory.add_message(
-                            session_id=session_id, role="user", content=student_text
-                        )
-                        await websocket.send_json({
-                            "type": "transcript",
-                            "role": "user",
-                            "content": student_text,
-                            "message_id": message_id,
-                        })
+        try:
+            async for response in receive_forever(session):
+                content = response.server_content
+                if content:
+                    if content.interrupted:
+                        await websocket.send_json({"type": "interrupted"})
+                        if assistant_text.strip():
+                            message_id = save_turn()
+                            await websocket.send_json({
+                                "type": "turn_complete",
+                                "message_id": message_id,
+                            })
+                            saved_assistant_turn = True
+                            await briefed_in_time()
+                        assistant_text = ""
+                        current_sources = []
+                        board_state.begin_turn()
 
-                if content.model_turn:
-                    for part in content.model_turn.parts:
-                        if part.inline_data and part.inline_data.data:
-                            await commit_if_waiting()
-                            audio_data = part.inline_data.data
-                            encoded = (
-                                audio_data if isinstance(audio_data, str)
-                                else base64.b64encode(audio_data).decode("ascii")
+                    if content.input_transcription and content.input_transcription.text:
+                        student_text = content.input_transcription.text.strip()[:4000]
+                        if student_text:
+                            message_id = memory.add_message(
+                                session_id=session_id, role="user", content=student_text
                             )
-                            await websocket.send_json({"type": "audio", "data": encoded})
+                            await websocket.send_json({
+                                "type": "transcript",
+                                "role": "user",
+                                "content": student_text,
+                                "message_id": message_id,
+                            })
 
-                if content.output_transcription and content.output_transcription.text:
-                    await commit_if_waiting()
-                    text_delta = content.output_transcription.text
-                    assistant_text += text_delta
-                    await websocket.send_json({
-                        "type": "assistant_text",
-                        "content": text_delta,
-                    })
+                    if content.model_turn:
+                        for part in content.model_turn.parts:
+                            if part.inline_data and part.inline_data.data:
+                                await commit_if_waiting()
+                                audio_data = part.inline_data.data
+                                encoded = (
+                                    audio_data if isinstance(audio_data, str)
+                                    else base64.b64encode(audio_data).decode("ascii")
+                                )
+                                await websocket.send_json({"type": "audio", "data": encoded})
 
-                if content.turn_complete:
-                    if assistant_text.strip() and not saved_assistant_turn:
-                        message_id = memory.add_message(
-                            session_id=session_id,
-                            role="assistant",
-                            content=assistant_text.strip(),
-                            sources=current_sources,
-                        )
-                        # The next script must reach the model before the student can possibly reply.
-                        await briefed_in_time()
+                    if content.output_transcription and content.output_transcription.text:
+                        await commit_if_waiting()
+                        text_delta = content.output_transcription.text
+                        assistant_text += text_delta
                         await websocket.send_json({
-                            "type": "turn_complete",
-                            "message_id": message_id,
+                            "type": "assistant_text",
+                            "content": text_delta,
                         })
-                        if await asyncio.to_thread(trial.turns_left, user["id"]) <= 0:
-                            raise TrialLimitReached()
-                    else:
-                        await briefed_in_time()
-                    assistant_text = ""
-                    saved_assistant_turn = False
 
-            if response.tool_call:
-                function_responses = []
-                for call in response.tool_call.function_calls:
-                    if call.name != "search_curriculum":
+                    if content.turn_complete:
+                        if assistant_text.strip() and not saved_assistant_turn:
+                            message_id = save_turn()
+                            # The next script must reach the model before the student can possibly reply.
+                            await briefed_in_time()
+                            await websocket.send_json({
+                                "type": "turn_complete",
+                                "message_id": message_id,
+                            })
+                            if await asyncio.to_thread(trial.turns_left, user["id"]) <= 0:
+                                raise TrialLimitReached()
+                        else:
+                            await briefed_in_time()
+                        assistant_text = ""
+                        saved_assistant_turn = False
+                        board_state.begin_turn()
+
+                if response.tool_call:
+                    function_responses = []
+                    for call in response.tool_call.function_calls:
+                        if call.name == board.DRAW_TOOL_NAME:
+                            raw_items = (call.args or {}).get("items") or []
+                            # `at` ties each item to the words around it; the UI also times it to the audio.
+                            items = board.apply_all(board_state, raw_items, at=len(assistant_text))
+                            board_items.extend(items)
+                            for item in items:
+                                await websocket.send_json({"type": "board", "item": item})
+                            drawn, skipped = board.split_result(items, raw_items)
+                            function_responses.append(types.FunctionResponse(
+                                id=call.id,
+                                name=call.name,
+                                response={
+                                    "result": f"{drawn} drawn" + (f", {skipped} skipped (not a valid item)" if skipped else ""),
+                                    "next": board.after_drawing(assistant_text),
+                                },
+                            ))
+                            continue
+
+                        if call.name != "search_curriculum":
+                            function_responses.append(types.FunctionResponse(
+                                id=call.id,
+                                name=call.name,
+                                response={"error": "Unsupported tool."},
+                            ))
+                            continue
+
+                        args = call.args or {}
+                        query = str(args.get("query", "")).strip()[:1000]
+                        recent_turns = memory.get_recent_messages(session_id)
+                        if query and len(query.split()) <= 6 and recent_turns:
+                            recent_context = " ".join(
+                                message["content"] for message in recent_turns[-4:]
+                            )
+                            query = f"{recent_context} {query}"
+                        if saved_assistant_turn:
+                            saved_assistant_turn = False
+                            assistant_text = ""
+
+                        # The student's actual words drive the lesson flow; the model's query only steers retrieval.
+                        student_text = memory.trailing_user_text(session_id)
+                        if not student_text:
+                            await asyncio.sleep(0.5)  # the transcript can land just after the tool call
+                            student_text = memory.trailing_user_text(session_id)
+                        student_text = student_text or str(args.get("query", "")).strip()
+                        if query:
+                            async def send_status(message: str):
+                                await websocket.send_json({"type": "status", "message": message})
+
+                            prep = await lesson.prepare_turn(
+                                session_id, student_text, query, retrieve, tutor_engine.client, send_status
+                            )
+                            chunks, in_bounds, directive = prep.chunks, prep.in_bounds, prep.directive
+                        else:
+                            chunks, in_bounds, directive = [], False, ""
+                        current_sources = [
+                            {
+                                "document_id": chunk.get("document_id", ""),
+                                "filename": chunk.get("filename", ""),
+                                "chunk_index": chunk.get("chunk_index", 0),
+                                "snippet": chunk.get("snippet", ""),
+                                "score": round(float(chunk.get("score", 0.0)), 3),
+                            }
+                            for chunk in chunks
+                        ] if in_bounds else []
+                        context_text = "\n\n---\n".join(
+                            f"[Source: {chunk.get('filename', 'course material')} "
+                            f"(Section {chunk.get('chunk_index', 0) + 1})]\n"
+                            f"{chunk.get('content', '')}"
+                            for chunk in chunks
+                        ) if in_bounds else ""
+                        if directive:
+                            prepare_briefing()
+                        await websocket.send_json({"type": "lesson", "lesson": lesson.public_state(session_id)})
+                        await websocket.send_json({"type": "sources", "sources": current_sources})
                         function_responses.append(types.FunctionResponse(
                             id=call.id,
                             name=call.name,
-                            response={"error": "Unsupported tool."},
+                            response={
+                                "in_bounds": in_bounds,
+                                "curriculum_context": context_text,
+                                "lesson_directive": directive + board.voice_nudge(directive),
+                                "instruction": (
+                                    "Ground the response only in curriculum_context and follow lesson_directive "
+                                    "exactly for this turn. If in_bounds is false, politely redirect to uploaded "
+                                    "course material."
+                                ),
+                            },
                         ))
-                        continue
-
-                    args = call.args or {}
-                    query = str(args.get("query", "")).strip()[:1000]
-                    recent_turns = memory.get_recent_messages(session_id)
-                    if query and len(query.split()) <= 6 and recent_turns:
-                        recent_context = " ".join(
-                            message["content"] for message in recent_turns[-4:]
-                        )
-                        query = f"{recent_context} {query}"
-                    if saved_assistant_turn:
-                        saved_assistant_turn = False
-                        assistant_text = ""
-
-                    # The student's actual words drive the lesson flow; the model's query only steers retrieval.
-                    student_text = memory.trailing_user_text(session_id)
-                    if not student_text:
-                        await asyncio.sleep(0.5)  # the transcript can land just after the tool call
-                        student_text = memory.trailing_user_text(session_id)
-                    student_text = student_text or str(args.get("query", "")).strip()
-                    if query:
-                        async def send_status(message: str):
-                            await websocket.send_json({"type": "status", "message": message})
-
-                        prep = await lesson.prepare_turn(
-                            session_id, student_text, query, retrieve, tutor_engine.client, send_status
-                        )
-                        chunks, in_bounds, directive = prep.chunks, prep.in_bounds, prep.directive
-                    else:
-                        chunks, in_bounds, directive = [], False, ""
-                    current_sources = [
-                        {
-                            "document_id": chunk.get("document_id", ""),
-                            "filename": chunk.get("filename", ""),
-                            "chunk_index": chunk.get("chunk_index", 0),
-                            "snippet": chunk.get("snippet", ""),
-                            "score": round(float(chunk.get("score", 0.0)), 3),
-                        }
-                        for chunk in chunks
-                    ] if in_bounds else []
-                    context_text = "\n\n---\n".join(
-                        f"[Source: {chunk.get('filename', 'course material')} "
-                        f"(Section {chunk.get('chunk_index', 0) + 1})]\n"
-                        f"{chunk.get('content', '')}"
-                        for chunk in chunks
-                    ) if in_bounds else ""
-                    if directive:
-                        prepare_briefing()
-                    await websocket.send_json({"type": "lesson", "lesson": lesson.public_state(session_id)})
-                    await websocket.send_json({"type": "sources", "sources": current_sources})
-                    function_responses.append(types.FunctionResponse(
-                        id=call.id,
-                        name=call.name,
-                        response={
-                            "in_bounds": in_bounds,
-                            "curriculum_context": context_text,
-                            "lesson_directive": directive,
-                            "instruction": (
-                                "Ground the response only in curriculum_context and follow lesson_directive "
-                                "exactly for this turn. If in_bounds is false, politely redirect to uploaded "
-                                "course material."
-                            ),
-                        },
-                    ))
-                if function_responses:
-                    await session.send_tool_response(function_responses=function_responses)
+                    if function_responses:
+                        await session.send_tool_response(function_responses=function_responses)
+        finally:
+            # The lesson can end mid-turn. What the student already heard and saw should still be there when they return.
+            if assistant_text.strip() and not saved_assistant_turn:
+                save_turn()
 
     started = time.monotonic()
     try:
@@ -434,7 +470,7 @@ async def voice_lesson(websocket: WebSocket, session_id: str):
                 greeting = (
                     "[LESSON OPENING - private instructions from the system, not from the student. Never read it aloud or "
                     "mention it. The student has just joined; speak first and follow this exactly.]\n"
-                    f"{prep.directive}\n"
+                    f"{prep.directive}{board.voice_nudge(prep.directive)}\n"
                     + (f"Use only this curriculum context for facts:\n{opening_context}\n" if opening_context else "")
                 )
             await websocket.send_json({"type": "lesson", "lesson": lesson.public_state(session_id)})

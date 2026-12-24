@@ -1,6 +1,9 @@
 @import "tailwindcss";
 @import 'katex/dist/katex.min.css';
 
+/* Phones with the browser's bars showing: tighten the controls so the board keeps its height. */
+@custom-variant short (@media (max-width: 1023px) and (max-height: 760px));
+
 @theme {
   --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-serif: "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -123,6 +126,7 @@ p { text-wrap: pretty; }
 
 .scroll-soft { scrollbar-width: thin; scrollbar-color: var(--color-ink-300) transparent; }
 .board-scroll { scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / .3) transparent; }
+.no-scrollbar { scrollbar-width: none; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
@@ -135,3 +139,22 @@ p { text-wrap: pretty; }
 .JXGtext { font-family: var(--font-sans); background-color: transparent; padding: 0; margin: 0; }
 .JXGinfobox { border: 0; }
 .jxgbox :focus { outline-width: 0.5px; outline-style: dotted; }
+
+/* ---------- Teaching board (components/board) ---------- */
+.board-hand { font-family: "Caveat", "Segoe Print", "Bradley Hand", cursive; font-weight: 500; }
+.board-title { font-size: 70px; font-weight: 700; line-height: .95; padding-bottom: 6px; }
+.board-note { font-size: 58px; line-height: 1; }
+.board-bullet { font-size: 54px; line-height: 1; padding-left: .55em; text-indent: -.55em; }
+.board-bullet > * { text-indent: 0; }
+.board-math { line-height: 1.2; padding: 6px 0 12px; }
+.board-math .katex-display { margin: 0; text-align: left; }
+/* Letters, digits and brackets in the tutor's handwriting; symbols Caveat lacks fall back to KaTeX's own fonts. */
+.board-math .katex, .board-math .katex .mathnormal, .board-math .katex .mathrm, .board-math .katex .mord.text { font-family: "Caveat", KaTeX_Main, "Times New Roman", serif; font-style: normal; }
+.board-math .katex { font-weight: 500; }
+.board-math .katex-display > .katex { text-align: left; white-space: nowrap; }
+.board-stroke { stroke-dasharray: 1; animation: board-stroke linear both; }
+.board-wipe { animation: board-wipe linear both; }
+.board-word { display: inline-block; animation: board-wipe linear both; }
+.board-fade { animation: fade-in ease-out both; }
+@keyframes board-stroke { from { stroke-dashoffset: 1; opacity: 0; } 1% { opacity: 1; } to { stroke-dashoffset: 0; } }
+@keyframes board-wipe { from { clip-path: inset(-20% 100% -20% -5%); } to { clip-path: inset(-20% -5% -20% -5%); } }

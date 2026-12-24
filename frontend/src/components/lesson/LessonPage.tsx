@@ -10,6 +10,7 @@ import { api, studentFetch } from '../../services/api';
 import { CourseProgress } from './CourseProgress';
 import { UserMenu } from '../auth/UserMenu';
 import { joinTurnContent, validateSpec } from '../viz/validate';
+import { validateBoard, validateBoardItem } from '../board/validate';
 import type { LessonState, Message, Tutor } from '../../types';
 
 /** The tutor opens the lesson itself, so there are no topic suggestions to offer. */
@@ -23,7 +24,7 @@ const toTutorTurns = (list: Message[]): Message[] => {
   const turns: Message[] = [];
   let previousRole: Message['role'] | null = null;
   for (const m of list) {
-    if (m.role === 'assistant' && m.content) {
+    if (m.role === 'assistant' && (m.content || m.board?.length)) {
       const prev = turns[turns.length - 1];
       if (previousRole === 'assistant' && prev) {
         const plain = !!prev.plain && !!m.plain;
@@ -35,6 +36,9 @@ const toTutorTurns = (list: Message[]): Message[] => {
           plain,
           content: joined.content,
           visuals: joined.visuals,
+          board: joined.board,
+          cues: joined.cues,
+          live: prev.live || m.live,
           sources: m.sources?.length ? m.sources : prev.sources,
           feedback: m.feedback ?? prev.feedback,
         };
@@ -55,7 +59,7 @@ const mergeConsecutive = (list: Message[]): Message[] => {
     if (prev && prev.role === m.role) {
       const hasViz = (prev.visuals?.length ?? 0) > 0 || (m.visuals?.length ?? 0) > 0;
       const joined = joinTurnContent(prev, m, hasViz ? '\n\n' : ' ');
-      out[out.length - 1] = { ...prev, id: m.id, content: joined.content.trim(), visuals: joined.visuals, sources: m.sources?.length ? m.sources : prev.sources };
+      out[out.length - 1] = { ...prev, id: m.id, content: joined.content.trimEnd(), visuals: joined.visuals, board: joined.board, cues: joined.cues, sources: m.sources?.length ? m.sources : prev.sources };
     } else {
       out.push({ ...m });
     }
@@ -130,6 +134,10 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
               const index = typeof event.index === 'number' ? event.index : -1;
               if (spec && index >= 0) patch((m) => { const visuals = [...(m.visuals ?? [])]; visuals[index] = spec; return { ...m, visuals }; });
             }
+            else if (event.type === 'board') {
+              const item = validateBoardItem(event.item);
+              if (item) patch((m) => ({ ...m, board: [...(m.board ?? []), item] }));
+            }
             else if (event.type === 'error') patch((m) => ({ ...m, content: accumulated || 'Sorry, something went wrong while answering. Please try again.' }));
             else if (event.type === 'done') patch((m) => ({ ...m, id: event.message_id || m.id }));
           } catch (err) {
@@ -137,7 +145,7 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
           }
         }
       }
-      if (!accumulated) setMessages((prev) => prev.filter((m) => m.id !== assistantId || m.content));
+      if (!accumulated) setMessages((prev) => prev.filter((m) => m.id !== assistantId || m.content || m.board?.length));
     } catch (err) {
       console.error('Chat error:', err);
       patch((m) => ({ ...m, content: 'We could not reach your tutor. Please check your connection and try again.' }));
@@ -148,7 +156,7 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
   const openLesson = useCallback(async (id: string) => {
     const assistantId = `a-open-${Date.now()}`;
     lastVoiceRole.current = null;
-    setMessages([{ id: assistantId, role: 'assistant', content: '', sources: [], created_at: new Date().toISOString() }]);
+    setMessages([{ id: assistantId, role: 'assistant', content: '', sources: [], created_at: new Date().toISOString(), live: true }]);
     setIsLoading(true);
     try {
       await streamReply('/chat/open', { session_id: id }, assistantId);
@@ -172,7 +180,7 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
       const history = await api.getSessionHistory(id);
       void refreshLesson(id);
       if (history.messages?.length > 0) {
-        setMessages(mergeConsecutive(history.messages));
+        setMessages(mergeConsecutive(history.messages.map((m: Message) => ({ ...m, board: validateBoard(m.board) }))));
         setBooting(false);
       } else {
         setBooting(false);
@@ -217,7 +225,21 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
         if (last?.role === 'assistant' && last.id.startsWith('voice-assistant-')) {
           return prev.map((m, i) => (i === prev.length - 1 ? { ...m, content: m.content + event.content } : m));
         }
-        return [...prev, { id: `voice-assistant-${Date.now()}`, role: 'assistant', content: event.content || '', sources: voiceSourcesRef.current || [], created_at: new Date().toISOString(), plain: true }];
+        return [...prev, { id: `voice-assistant-${Date.now()}`, role: 'assistant', content: event.content || '', sources: voiceSourcesRef.current || [], created_at: new Date().toISOString(), plain: true, live: true }];
+      });
+      return;
+    }
+    if (event.type === 'board') {
+      const item = validateBoardItem(event.item);
+      if (!item) return;
+      lastVoiceRole.current = 'assistant';
+      const cue = event.cue ?? null;
+      setMessages((prev) => {
+        const last = prev[prev.length - 1];
+        if (last?.role === 'assistant' && last.id.startsWith('voice-assistant-')) {
+          return prev.map((m, i) => (i === prev.length - 1 ? { ...m, board: [...(m.board ?? []), item], cues: [...(m.board ?? []).map((_, j) => m.cues?.[j] ?? null), cue] } : m));
+        }
+        return [...prev, { id: `voice-assistant-${Date.now()}`, role: 'assistant', content: '', sources: voiceSourcesRef.current || [], created_at: new Date().toISOString(), plain: true, live: true, board: [item], cues: [cue] }];
       });
       return;
     }
@@ -295,7 +317,7 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
     setMessages((prev) => [
       ...prev,
       { id: userId, role: 'user', content: text, created_at: new Date().toISOString() },
-      { id: assistantId, role: 'assistant', content: '', sources: [], created_at: new Date().toISOString() },
+      { id: assistantId, role: 'assistant', content: '', sources: [], created_at: new Date().toISOString(), live: true },
     ]);
     setIsLoading(true);
     try {
@@ -435,7 +457,7 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
         </div>
       )}
 
-      <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,1fr)_24rem] lg:grid-rows-1">
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,1fr)_24rem] lg:grid-rows-1">
         {/* Board (tutor) */}
         <div className="relative min-h-0">
           {banner && (
@@ -450,6 +472,8 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
               thinking={thinking}
               thinkingLabel={statusMessage || undefined}
               followLive={isVoiceActive}
+              speaking={isVoiceActive && progress < 1}
+              cueState={voice.getCueState}
               starters={NO_STARTERS}
               checkpoint={lesson.awaiting_confirmation || undefined}
               disabled={!sessionId || (isVoiceActive && voice.status !== 'listening')}
@@ -461,28 +485,28 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
 
         {/* Student panel */}
         <aside className="flex min-h-0 flex-col border-t border-ink-200 bg-surface lg:border-l lg:border-t-0" aria-label="Your voice">
-          <div className="grid grid-cols-[6rem_1fr] items-center gap-4 p-4 lg:flex lg:flex-col lg:gap-0 lg:px-6 lg:pb-2 lg:pt-8">
-            <VoiceOrb levelsRef={voice.levelsRef} mode={orbMode} className="aspect-square w-24 lg:w-64" />
+          <div className="grid grid-cols-[6rem_1fr] items-center gap-4 p-4 short:grid-cols-[3.5rem_1fr] short:gap-3 short:px-3 short:py-2 lg:flex lg:flex-col lg:gap-0 lg:px-6 lg:pb-2 lg:pt-8">
+            <VoiceOrb levelsRef={voice.levelsRef} mode={orbMode} className="aspect-square w-24 short:w-14 lg:w-64" />
             <div className="min-w-0 lg:mt-4 lg:w-full lg:text-center">
               <p className="text-sm font-semibold text-ink-900" role="status" aria-live="polite">{statusLine}</p>
-              <div className="mt-2 lg:mt-3">
+              <div className="mt-2 short:mt-1 short:flex short:gap-2 lg:mt-3">
                 {voice.status === 'listening' && speaker === 'tutor' && (
-                  <button onClick={voice.interrupt} className="btn btn-ghost mb-2 !px-4 !py-2 text-sm lg:w-full" title="Stop the tutor and speak">
+                  <button onClick={voice.interrupt} className="btn btn-ghost mb-2 !px-4 !py-2 text-sm short:mb-0 short:!px-3 short:!py-1 lg:w-full" title="Stop the tutor and speak">
                     Interrupt
                   </button>
                 )}
                 {voice.status === 'listening' || voice.status === 'connecting' ? (
-                  <button onClick={voice.stop} disabled={voice.status === 'connecting'} className="btn btn-danger !px-4 !py-2 text-sm lg:w-full">
+                  <button onClick={voice.stop} disabled={voice.status === 'connecting'} className="btn btn-danger !px-4 !py-2 text-sm short:!px-3 short:!py-1 lg:w-full">
                     {voice.status === 'connecting' ? <Loader2 className="h-4 w-4 animate-spin" /> : <MicOff className="h-4 w-4" />} End voice lesson
                   </button>
                 ) : (
-                  <button onClick={voice.start} disabled={!sessionId} className="btn btn-primary !px-4 !py-2 text-sm lg:w-full">
+                  <button onClick={voice.start} disabled={!sessionId} className="btn btn-primary !px-4 !py-2 text-sm short:!px-3 short:!py-1 lg:w-full">
                     <Mic className="h-4 w-4" /> Start voice lesson
                   </button>
                 )}
               </div>
-              <div className="mt-3 lg:mt-4" role="radiogroup" aria-label="Tutor speaking pace">
-                <p className="mb-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-ink-400 lg:text-center">Voice pace</p>
+              <div className="mt-3 short:mt-1.5 lg:mt-4" role="radiogroup" aria-label="Tutor speaking pace">
+                <p className="mb-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-ink-400 short:hidden lg:text-center">Voice pace</p>
                 <div className="inline-flex overflow-hidden rounded-lg border border-ink-300 lg:flex">
                   {([['normal', 'Normal'], ['relaxed', 'Relaxed'], ['slow', 'Slow']] as const).map(([id, label]) => (
                     <button
@@ -490,7 +514,7 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
                       role="radio"
                       aria-checked={pace === id}
                       onClick={() => setPaceState(id)}
-                      className={`flex-1 px-3 py-1.5 text-xs font-medium transition-colors ${pace === id ? 'bg-board-800 text-[#f5efe4]' : 'bg-white text-ink-600 hover:bg-ink-100'}`}
+                      className={`flex-1 px-3 py-1.5 text-xs font-medium short:py-1 transition-colors ${pace === id ? 'bg-board-800 text-[#f5efe4]' : 'bg-white text-ink-600 hover:bg-ink-100'}`}
                     >
                       {label}
                     </button>
@@ -520,12 +544,12 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
             )}
           </div>
           {/* Compact transcript for phones */}
-          <p className="line-clamp-2 border-t border-ink-100 px-4 py-2 text-sm text-ink-700 lg:hidden">
+          <p className="line-clamp-2 border-t border-ink-100 px-4 py-2 text-sm text-ink-700 short:line-clamp-1 short:py-1 lg:hidden">
             {latestStudent ? <><span className="mr-1 text-[11px] font-semibold uppercase tracking-wider text-clay-500">You</span>{latestStudent.content}</> : <span className="text-ink-400">Your words appear here as you speak or type.</span>}
           </p>
 
           {/* Type instead */}
-          <form onSubmit={(e) => { e.preventDefault(); void ask(); }} className="flex items-center gap-2 border-t border-ink-200 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:p-4">
+          <form onSubmit={(e) => { e.preventDefault(); void ask(); }} className="flex items-center gap-2 border-t border-ink-200 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] short:py-2 lg:p-4">
             <input
               value={input}
               onChange={(e) => setInput(e.target.value)}
