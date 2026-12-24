@@ -128,3 +128,10 @@ p { text-wrap: pretty; }
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
   .reveal { opacity: 1; transform: none; }
 }
+
+/* ---------- Visualizations (JSXGraph boards; the package doesn't export its stylesheet) ---------- */
+.jxgbox { position: relative; overflow: hidden; background-color: #fff; border: 0; margin: 0; touch-action: none; }
+.jxgbox svg text { cursor: default; user-select: none; }
+.JXGtext { font-family: var(--font-sans); background-color: transparent; padding: 0; margin: 0; }
+.JXGinfobox { border: 0; }
+.jxgbox :focus { outline-width: 0.5px; outline-style: dotted; }

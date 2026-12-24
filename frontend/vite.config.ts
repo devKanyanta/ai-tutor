@@ -27,6 +27,20 @@ export default defineConfig({
           if (id.includes('node_modules/lucide-react')) {
             return 'vendor-lucide';
           }
+          // Visualization engines: all lazy-loaded, so each stays in its own chunk and is only
+          // fetched the first time a lesson actually shows that kind of visual.
+          if (id.includes('node_modules/mermaid') || id.includes('node_modules/@mermaid-js')) {
+            return 'vendor-mermaid';
+          }
+          if (id.includes('node_modules/jsxgraph/')) {
+            return 'vendor-jsxgraph';
+          }
+          if (id.includes('node_modules/p5/')) {
+            return 'vendor-p5';
+          }
+          if (id.includes('node_modules/three/')) {
+            return 'vendor-three';
+          }
         },
       },
     },

@@ -51,17 +51,19 @@ class ConversationMemory:
         session_id: str,
         role: str,
         content: str,
-        sources: Optional[List[Dict[str, Any]]] = None
+        sources: Optional[List[Dict[str, Any]]] = None,
+        visuals: Optional[List[Dict[str, Any]]] = None
     ) -> str:
         """Save a message to the database, anonymizing PII before persisting (SEC-01)."""
         clean_content = anonymize_text(content)
         msg_id = str(uuid.uuid4())
         sources_json = json.dumps(sources) if sources else None
+        visuals_json = json.dumps(visuals) if visuals else None
 
         with get_db() as db:
             db.execute(
-                "INSERT INTO messages (id, session_id, role, content, sources) VALUES (?, ?, ?, ?, ?)",
-                (msg_id, session_id, role, clean_content, sources_json)
+                "INSERT INTO messages (id, session_id, role, content, sources, visuals) VALUES (?, ?, ?, ?, ?, ?)",
+                (msg_id, session_id, role, clean_content, sources_json, visuals_json)
             )
             db.execute(
                 "UPDATE sessions SET last_active = CURRENT_TIMESTAMP WHERE id = ?",
@@ -82,8 +84,8 @@ class ConversationMemory:
         with get_db() as db:
             rows = db.execute(
                 """
-                SELECT seq, id, role, content, sources, created_at 
-                FROM messages 
+                SELECT seq, id, role, content, sources, visuals, created_at
+                FROM messages
                 WHERE session_id = ? 
                 ORDER BY seq DESC 
                 LIMIT ?
@@ -94,12 +96,17 @@ class ConversationMemory:
         messages = []
         for r in reversed(rows):
             sources_val = json.loads(r["sources"]) if r["sources"] else []
+            try:
+                visuals_val = json.loads(r["visuals"]) if r["visuals"] else []
+            except ValueError:
+                visuals_val = []
             messages.append({
                 "seq": r["seq"],
                 "id": r["id"],
                 "role": r["role"],
                 "content": r["content"],
                 "sources": sources_val,
+                "visuals": visuals_val,
                 "created_at": str(r["created_at"])
             })
         return messages

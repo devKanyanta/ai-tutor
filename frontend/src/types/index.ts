@@ -1,3 +1,5 @@
+import type { VisualizationSpec } from '../components/viz/types';
+
 export interface SourceReference {
   document_id: string;
   filename: string;
@@ -11,6 +13,8 @@ export interface Message {
   role: 'user' | 'assistant';
   content: string;
   sources?: SourceReference[];
+  /** Validated visualization specs; [[viz:N]] markers in `content` point into this array. */
+  visuals?: VisualizationSpec[];
   created_at?: string;
   feedback?: 1 | -1 | null;
   /** Spoken transcript: render as plain text, not markdown/math. */

@@ -3,6 +3,8 @@ import { ChevronLeft, ChevronRight, ThumbsDown, ThumbsUp, ArrowUpRight, FileText
 import type { Message } from '../../types';
 import { MarkdownBoard } from './MarkdownBoard';
 import { toSlides } from './slides';
+import { VisualizationCard } from '../viz/VisualizationCard';
+import { markerIndex, stripMarkers } from '../viz/validate';
 
 interface SlideDeckProps {
   turns: Message[];            // tutor turns only, oldest first
@@ -48,7 +50,11 @@ export const SlideDeck: React.FC<SlideDeckProps> = ({
   const autoIdx = follow ? Math.max(0, slides.length - 1) : 0;
   const slideIdx = Math.min(Math.max(fresh && nav.slide !== null ? nav.slide : autoIdx, 0), Math.max(0, slides.length - 1));
   const showTrail = follow && slideIdx > 0 && slideIdx === slides.length - 1 && !(fresh && nav.slide !== null);
-  const renderSlide = (text: string) => (turn?.plain ? <div className="md-board"><p className="whitespace-pre-wrap">{text}</p></div> : <MarkdownBoard content={text} />);
+  const renderSlide = (text: string) => {
+    const vizIdx = markerIndex(text);
+    if (vizIdx !== null) return <VisualizationCard spec={turn?.visuals?.[vizIdx]} />;
+    return turn?.plain ? <div className="md-board"><p className="whitespace-pre-wrap">{text}</p></div> : <MarkdownBoard content={stripMarkers(text) || text} />;
+  };
 
   const go = (delta: number) => {
     const next = slideIdx + delta;
@@ -162,7 +168,7 @@ export const SlideDeck: React.FC<SlideDeckProps> = ({
           <div className="mx-auto w-full max-w-3xl">
             {showTrail && (
               <p key={`trail-${slideIdx}`} className="anim-fade-in mb-6 line-clamp-3 font-serif text-[1.05rem] leading-snug text-[#f5efe4]/45 sm:text-[1.25rem]">
-                {slides[slideIdx - 1]?.replace(/[*_`#>$]/g, '')}
+                {stripMarkers(slides[slideIdx - 1] ?? '').replace(/[*_`#>$]/g, '')}
               </p>
             )}
             <div

@@ -19,7 +19,7 @@ from app.core.security import anonymize_text
 from app.db.database import get_db
 from app.db.models import ChatRequest, FeedbackRequest, FeedbackResponse, NewSessionRequest, OpenRequest, TutorResponse
 from app.rag.retriever import retriever
-from app.tutor import course, lesson
+from app.tutor import course, lesson, visuals
 from app.tutor.engine import tutor_engine
 from app.tutor.memory import memory
 from app.tutor.prompts import SOCRATIC_TUTOR_SYSTEM_PROMPT, tutor_persona_block
@@ -75,7 +75,7 @@ async def voice_lesson(websocket: WebSocket, session_id: str):
     history_context = ""
     if recent_messages:
         history_lines = [
-            f"{'Student' if message['role'] == 'user' else 'Tutor'}: {message['content'][:1200]}"
+            f"{'Student' if message['role'] == 'user' else 'Tutor'}: {visuals.strip_markers(message['content'])[:1200]}"
             for message in recent_messages
         ]
         history_context = (

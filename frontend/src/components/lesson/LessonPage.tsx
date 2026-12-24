@@ -9,6 +9,7 @@ import { useVoiceLesson, type VoiceLessonEvent, type Pace } from './useVoiceLess
 import { api, studentFetch } from '../../services/api';
 import { CourseProgress } from './CourseProgress';
 import { UserMenu } from '../auth/UserMenu';
+import { joinTurnContent, validateSpec } from '../viz/validate';
 import type { LessonState, Message, Tutor } from '../../types';
 
 /** The tutor opens the lesson itself, so there are no topic suggestions to offer. */
@@ -26,11 +27,14 @@ const toTutorTurns = (list: Message[]): Message[] => {
       const prev = turns[turns.length - 1];
       if (previousRole === 'assistant' && prev) {
         const plain = !!prev.plain && !!m.plain;
+        // joinTurnContent re-numbers [[viz:N]] markers so they keep pointing at the right spec.
+        const joined = joinTurnContent(prev, m, plain ? ' ' : '\n\n');
         turns[turns.length - 1] = {
           ...prev,
           id: m.id,
           plain,
-          content: `${prev.content}${plain ? ' ' : '\n\n'}${m.content}`,
+          content: joined.content,
+          visuals: joined.visuals,
           sources: m.sources?.length ? m.sources : prev.sources,
           feedback: m.feedback ?? prev.feedback,
         };
@@ -49,7 +53,9 @@ const mergeConsecutive = (list: Message[]): Message[] => {
   for (const m of list) {
     const prev = out[out.length - 1];
     if (prev && prev.role === m.role) {
-      out[out.length - 1] = { ...prev, id: m.id, content: `${prev.content} ${m.content}`.trim(), sources: m.sources?.length ? m.sources : prev.sources };
+      const hasViz = (prev.visuals?.length ?? 0) > 0 || (m.visuals?.length ?? 0) > 0;
+      const joined = joinTurnContent(prev, m, hasViz ? '\n\n' : ' ');
+      out[out.length - 1] = { ...prev, id: m.id, content: joined.content.trim(), visuals: joined.visuals, sources: m.sources?.length ? m.sources : prev.sources };
     } else {
       out.push({ ...m });
     }
@@ -119,6 +125,11 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
             else if (event.type === 'lesson') setLesson(event.lesson);
             else if (event.type === 'sources') patch((m) => ({ ...m, sources: event.sources }));
             else if (event.type === 'token') { setStatusMessage(''); accumulated += event.content; patch((m) => ({ ...m, content: accumulated })); }
+            else if (event.type === 'visualization') {
+              const spec = validateSpec(event.spec);
+              const index = typeof event.index === 'number' ? event.index : -1;
+              if (spec && index >= 0) patch((m) => { const visuals = [...(m.visuals ?? [])]; visuals[index] = spec; return { ...m, visuals }; });
+            }
             else if (event.type === 'error') patch((m) => ({ ...m, content: accumulated || 'Sorry, something went wrong while answering. Please try again.' }));
             else if (event.type === 'done') patch((m) => ({ ...m, id: event.message_id || m.id }));
           } catch (err) {

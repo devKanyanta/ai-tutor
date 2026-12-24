@@ -16,7 +16,7 @@ from app.tutor.prompts import (
     is_simple_greeting,
     tutor_persona_block,
 )
-from app.tutor import course, lesson
+from app.tutor import course, lesson, visuals
 from app.tutor.memory import memory
 
 logger = logging.getLogger(__name__)
@@ -243,24 +243,55 @@ class TutorEngine:
         # Tell the UI where the lesson is (phase, step, plan) as soon as it is known.
         yield {"type": "lesson", "lesson": lesson.public_state(session_id)}
 
+        # On teaching and practice steps, actively ask for a visual (the guide alone is too easy
+        # for the model to ignore next to the spoken-style rules). Text lessons only; the voice
+        # path never sees this prompt.
+        viz_nudge = ""
+        if any(phase in prep.directive for phase in ("PHASE 2 of 4 - LEARN", "PHASE 3 of 4 - PRACTICE")):
+            viz_nudge = (
+                "\nVISUAL: if this step involves any process, structure, graph, geometric idea, "
+                "algorithm, experiment or relationships between things, include ONE ```viz block "
+                "after your explanation (see VISUAL TEACHING TOOL). Choose the renderer that fits "
+                "best; prefer interactive ones (jsxgraph, simulation) when the student could "
+                "explore by changing something."
+            )
         full_prompt = (
-            f"{SOCRATIC_TUTOR_SYSTEM_PROMPT}\n\n"
+            f"{SOCRATIC_TUTOR_SYSTEM_PROMPT}\n"
+            f"{visuals.VISUALIZATION_GUIDE}\n"
             f"{tutor_persona_block(tutor)}\n"
-            f"[LESSON DIRECTIVE - follow this exactly for this turn]\n{prep.directive}\n[END LESSON DIRECTIVE]\n\n"
+            f"[LESSON DIRECTIVE - follow this exactly for this turn]\n{prep.directive}{viz_nudge}\n[END LESSON DIRECTIVE]\n\n"
             f"[CURRICULUM CONTEXT START]\n{context_text}\n[CURRICULUM CONTEXT END]\n\n"
         )
         if past_turns:
             full_prompt += "[CONVERSATION HISTORY]\n"
             for t in past_turns:
-                full_prompt += f"{t['role'].capitalize()}: {t['content']}\n"
+                full_prompt += f"{t['role'].capitalize()}: {visuals.strip_markers(t['content'])}\n"
             full_prompt += "\n"
 
         full_prompt += (
             f"Student: {user_message}\n"
-            f"AI Tutor (follow the lesson directive; spoken cadence; max 1 question):"
+            f"AI Tutor (follow the lesson directive; spoken cadence for prose; a ```viz block when "
+            f"the step suits one; max 1 question):"
         )
 
         full_response_text = ""
+        # The model may interleave ```viz blocks (declarative visualization instructions) with its
+        # prose. The filter validates them, swaps each for a [[viz:N]] marker in the text, and we
+        # forward the validated spec to the UI as its own event. Invalid blocks are dropped.
+        viz_filter = visuals.VizStreamFilter()
+        viz_count = 0
+
+        def viz_events(parts):
+            nonlocal full_response_text, viz_count
+            out = []
+            for kind, payload in parts:
+                if kind == "text":
+                    full_response_text += payload
+                    out.append({"type": "token", "content": payload})
+                else:
+                    out.append({"type": "visualization", "index": viz_count, "spec": payload})
+                    viz_count += 1
+            return out
 
         # Call Gemini if available, otherwise simulate pedagogically grounded Socratic response
         if self.client:
@@ -273,14 +304,14 @@ class TutorEngine:
                         contents=full_prompt,
                         config=types.GenerateContentConfig(
                             temperature=0.3,
-                            max_output_tokens=2500,
+                            max_output_tokens=3500,
                         )
                     )
                     async for chunk in response:
                         token_text = chunk.text or ""
                         if token_text:
-                            full_response_text += token_text
-                            yield {"type": "token", "content": token_text}
+                            for event in viz_events(viz_filter.feed(token_text)):
+                                yield event
                     gemini_error = None
                     break  # Success - exit retry loop
                 except Exception as e:
@@ -291,6 +322,9 @@ class TutorEngine:
                         break
                     if attempt < 2:
                         await asyncio.sleep(2 ** attempt)  # Exponential backoff: 1s, 2s
+
+            for event in viz_events(viz_filter.flush()):
+                yield event
 
             if gemini_error and not full_response_text:
                 logger.error(f"Gemini streaming failed after retries: {gemini_error}")
@@ -312,7 +346,8 @@ class TutorEngine:
             session_id=session_id,
             role="assistant",
             content=full_response_text.strip(),
-            sources=sources
+            sources=sources,
+            visuals=viz_filter.visuals or None
         )
 
         yield {"type": "done", "message_id": msg_id, "session_id": session_id}

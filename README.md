@@ -71,6 +71,7 @@ The people, courses and numbers in the screenshots are made up.
 - **Honest feedback.** When an answer is wrong, the tutor says so, explains why, gives the correct answer with its reasoning, and offers to go over it again.
 - **Breaks and ending early.** Say "let's take a break" or "I want to end the lesson" at any time (or press the buttons). Your place is saved; say "I'm back" to continue.
 - **Voice or text.** Hands-free voice lessons (Gemini Live) with interruption, a slide board that follows the audio, and Normal / Relaxed / Slow pacing. Text chat streams token by token with Markdown, code and LaTeX math.
+- **Visual, interactive teaching.** In text lessons the tutor can add programmatic visuals to its explanations: labelled diagrams you can tap for explanations, flowcharts, draggable geometry and function graphs with sliders, physics and algorithm simulations, and 3D molecules/scenes — all declarative data rendered by trusted components (never AI-generated images or code). See [docs/visualizations.md](docs/visualizations.md).
 
 ### For the operator (instructor studio)
 - **Many specialised tutors.** Create as many as you like, each with a name, subject, description and optional teaching guidance.

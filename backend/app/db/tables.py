@@ -142,6 +142,7 @@ messages = Table(
     Column("role", Text, nullable=False),  # user, assistant
     Column("content", Text, nullable=False),
     Column("sources", Text),  # JSON array of source references
+    Column("visuals", Text),  # JSON array of validated visualization specs (see app/tutor/visuals.py)
     _created(),
     Index("idx_messages_session", "session_id", "seq"),
 )
