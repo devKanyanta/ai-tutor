@@ -1,5 +1,7 @@
 import asyncio
 
+import pytest
+
 from app.tutor import lesson
 from app.tutor.memory import memory
 
@@ -314,3 +316,60 @@ def test_document_metadata_is_not_taught():
     ), chunks)
     assert [s["chunk_index"] for it in plan["learn"] for s in it["sources"]] == [1]
     assert "never mention or ask about the document itself" in lesson.build_directive(lesson.LessonState(plan=plan, beat=1))
+
+
+def _finished():
+    state = lesson.LessonState(plan=lesson.fallback_plan("Rocks", [{"content": "Rocks are made of minerals. They break."}]))
+    state.beat = len(state.beats)
+    assert state.done
+    return state
+
+
+@pytest.mark.parametrize("text, meaning", [
+    ("Yes, let’s start the next lesson", "closing"),
+    ("yes please, next lesson", "closing"),
+    ("Let us go to the next one", "closing"),
+    ("ok", "closing"),
+    ("ok now tell me about enzymes", "new_lesson"),
+    ("teach me about volcanoes", "new_lesson"),
+    ("What will we do in the next lesson?", "new_lesson"),
+    ("take a break", "break"),
+])
+def test_what_a_student_says_after_a_finished_lesson(text, meaning):
+    assert lesson.classify_turn(_finished(), text) == meaning
+
+
+def test_the_backup_plan_starts_with_whole_sentences():
+    chunks = [{"content": "Demand is what buyers want."}, {"content": "e price is above it. A surplus makes sellers cut their prices."}]
+    points = [i["point"] for i in lesson.fallback_plan("Demand", chunks)["learn"]]
+    assert points[1].startswith("A surplus makes")
+
+
+def test_a_busy_gemini_is_asked_again(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.core import gemini
+
+    monkeypatch.setattr(gemini, "WAITS", (0, 0))
+    calls = []
+
+    class Busy(Exception):
+        def __init__(self, code):
+            self.code = code
+
+    def client(*codes):
+        calls.clear()
+        def reply(**_):
+            calls.append(1)
+            code = codes[len(calls) - 1] if len(calls) <= len(codes) else None
+            if code:
+                raise Busy(code)
+            return "answer"
+        return SimpleNamespace(models=SimpleNamespace(generate_content=reply))
+
+    assert gemini.generate(client(503, 429)) == "answer" and len(calls) == 3
+    with pytest.raises(Busy):
+        gemini.generate(client(503, 503, 503))
+    with pytest.raises(Busy):
+        gemini.generate(client(400))
+    assert len(calls) == 1

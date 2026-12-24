@@ -258,8 +258,8 @@ export function useVoiceLesson({ sessionId, onEvent, onActiveChange }: VoiceLess
       const apiUrl = new URL(BASE_URL, window.location.href);
       apiUrl.protocol = apiUrl.protocol === 'https:' ? 'wss:' : 'ws:';
       apiUrl.pathname = `${apiUrl.pathname.replace(/\/$/, '')}/chat/voice/${encodeURIComponent(sessionId)}`;
-      apiUrl.search = `?token=${encodeURIComponent(getUserToken())}`;
-      socket = new WebSocket(apiUrl.toString());
+      // The token goes in a header (as a subprotocol), not in the address, which servers write to their logs.
+      socket = new WebSocket(apiUrl.toString(), ['bearer', getUserToken()]);
       socketRef.current = socket;
 
       const ready = new Promise<boolean>((resolve) => {

@@ -3,7 +3,6 @@ import os
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from pathlib import Path
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "Interactive Data-Driven AI Tutor"
@@ -39,6 +38,15 @@ class Settings(BaseSettings):
     TRIAL_MAX_UPLOAD_MB: int = 5           # size of the single course file per tutor
     TRIAL_DAILY_TURNS: int = 40            # tutor replies per student per day (text and voice)
     TRIAL_DAILY_VOICE_MINUTES: int = 10    # live voice time per student per day
+
+    # Email (optional): lets students reset a forgotten password themselves. All three of SMTP_HOST, EMAIL_FROM and
+    # PUBLIC_URL are needed. Without them, the operator makes reset links in the studio.
+    PUBLIC_URL: str = ""                   # e.g. https://tutor.example.com, used for links in emails
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587                   # 587 = STARTTLS, 465 = TLS
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    EMAIL_FROM: str = ""                   # e.g. Socratic <hello@example.com>
 
     # RAG Settings
     CHUNK_SIZE: int = 500

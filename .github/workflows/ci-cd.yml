@@ -51,7 +51,7 @@ jobs:
 
       - name: Tests that don't need Gemini
         working-directory: backend
-        run: python -m pytest tests/test_lesson_flow.py tests/test_ingestion_and_security.py -q
+        run: python -m pytest -q --ignore=tests/test_api_integration.py
 
   backend-full:
     name: Backend tests with Gemini (informational)
@@ -118,9 +118,16 @@ jobs:
         working-directory: frontend
         run: npm run lint
 
+      - name: Unit tests
+        working-directory: frontend
+        run: npm test
+
       # No VITE_API_BASE: the app calls relative /api, which the proxy sends to the backend.
+      # VITE_SITE_URL is only used for link previews (the image address in WhatsApp, Facebook and so on).
       - name: Type-check and build
         working-directory: frontend
+        env:
+          VITE_SITE_URL: ${{ vars.SITE_URL }}
         run: npm run build
 
       - uses: actions/upload-artifact@v4

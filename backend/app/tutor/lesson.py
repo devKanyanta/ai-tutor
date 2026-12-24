@@ -17,9 +17,10 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from google.genai import types
 from pydantic import BaseModel, Field
 
+from app.core import gemini
 from app.core.config import settings
 from app.db.database import get_db
-from app.tutor import course
+from app.tutor import course, notes as study_notes
 from app.tutor.memory import memory
 
 # (retrieve(query, top_k) -> (chunks, in_bounds)); defined here because annotations below use it.
@@ -148,7 +149,11 @@ def fallback_plan(request: str, chunks: List[Dict[str, Any]]) -> Dict[str, Any]:
     snippets: List[str] = []
     sections: List[int] = []
     for n, chunk in enumerate(chunks, 1):
-        sentence = re.split(r"(?<=[.!?])\s+", _clean(strip_metadata(chunk.get("content", "")), 400))[0]
+        sentences = re.split(r"(?<=[.!?])\s+", _clean(strip_metadata(chunk.get("content", "")), 500))
+        # Chunks overlap, so most begin in the middle of a sentence: start from the first whole one.
+        if len(sentences) > 1 and not re.match(r"[A-Z0-9#*\-\"'(]", sentences[0]):
+            sentences = sentences[1:]
+        sentence = sentences[0]
         if len(sentence) > 25 and sentence not in snippets:
             snippets.append(sentence[:200])
             sections.append(n)
@@ -205,7 +210,8 @@ def _plan_sync(client: Any, request: str, chunks: List[Dict[str, Any]]) -> Dict[
     context = "\n\n---\n".join(
         f"[Excerpt {n}: {c.get('filename', 'material')}]\n{c.get('content', '')}" for n, c in enumerate(chunks[:PLAN_CHUNKS], 1)
     )
-    response = client.models.generate_content(
+    response = gemini.generate(
+        client,
         model=settings.GEMINI_MODEL,
         contents=PLANNER_PROMPT.format(request=request[:500], context=context),
         config=types.GenerateContentConfig(
@@ -395,6 +401,16 @@ _READY_NO = (
 )
 
 
+def wants_next_lesson(text: str) -> bool:
+    """After a finished lesson: "yes, let's start the next lesson", but not "ok, now tell me about enzymes"."""
+    t = _norm(text)
+    if is_acknowledgement(text) or len(t.split()) <= 2:
+        return True
+    if re.search(r"\b(about|tell|teach|show|explain|learn)\b", t):
+        return False
+    return is_ready_confirmation(text) or bool(re.search(r"\bnext (lesson|one|topic|part|chapter|section)\b", t)) and not looks_like_question(text)
+
+
 def looks_like_question(text: str) -> bool:
     """Voice transcripts often lack a question mark, so also recognise a leading question word."""
     t = _norm(text)
@@ -449,7 +465,7 @@ def classify_turn(state: LessonState, text: str) -> str:
     if any(p in t for p in _SWITCH):
         return "new_lesson"
     if state.done:
-        return "closing" if is_acknowledgement(text) or len(t.split()) <= 2 else "new_lesson"
+        return "closing" if wants_next_lesson(text) else "new_lesson"
     if awaiting_confirmation(state) and is_ready_confirmation(text):
         return "continue"
     # In practice a question is usually an attempt ("is that code reuse?"), so it is never a side question.
@@ -654,7 +670,7 @@ def public_state(session_id: str) -> Dict[str, Any]:
     if not state.plan:
         return {"lesson_stage": "INIT", "current_topic": "", "student_turns": student_turns,
                 "complete": False, "objective": "", "phases": [], "beat": 0, "total_beats": 0,
-                "awaiting_confirmation": "", "paused": "", "course": course_state(session_id)}
+                "awaiting_confirmation": "", "paused": "", "unopened": False, "course": course_state(session_id)}
 
     beats, plan = state.beats, state.plan
     items = {
@@ -687,8 +703,14 @@ def public_state(session_id: str) -> Dict[str, Any]:
         "total_beats": len(beats),
         "awaiting_confirmation": next_phase_label(state) if awaiting_confirmation(state) else "",
         "paused": ("", "break", "ended")[state.paused],
+        "unopened": is_unopened(session_id, state),
         "course": course_state(session_id),
     }
+
+
+def is_unopened(session_id: str, state: LessonState) -> bool:
+    """Planned, but the tutor's first words never reached the student (a failed reply): open it again, not "welcome back"."""
+    return bool(state.plan) and state.beat == 0 and not state.paused and state.marker == memory.count_assistant_messages(session_id)
 
 
 def course_state(session_id: str) -> Optional[Dict[str, Any]]:
@@ -1013,7 +1035,7 @@ async def start_course_lesson(
     on_status: Optional[Callable[[str], Awaitable[None]]] = None,
     intro: str = "first",
 ) -> TurnPrep:
-    """Plan a course lesson from its own material and open it. intro: first | back | next."""
+    """Plan a course lesson from its own material and open it. intro: first | back | next | chosen."""
     chunks = course.lesson_chunks(lesson["id"])
     if on_status:
         await on_status("Preparing your lesson…")
@@ -1022,6 +1044,7 @@ async def start_course_lesson(
     save_state(session_id, state)
     course.set_session_lesson(session_id, lesson["id"])
     course.record_percent(session_id, 0)  # a (re)started lesson begins from zero
+    study_notes.save_from_plan(session_id, plan)
     state = load_state(session_id)
 
     info = course.session_info(session_id) or {}
@@ -1030,6 +1053,9 @@ async def start_course_lesson(
     where = f"Lesson {lesson['position']} of {total}: \"{lesson['title']}\""
     if intro == "next":
         opening = f"The previous lesson is finished. Say a brief, upbeat transition and that you are now starting {where}."
+    elif intro == "chosen":
+        again = " They have finished this lesson before and want to go over it again." if lesson.get("status") == "completed" else ""
+        opening = f"The student chose this lesson themselves from the course outline: {where}.{again} Say in one short sentence that you are starting it."
     elif intro == "back":
         opening = f"Greet {name or 'the student'} by name, welcome them back in one short sentence and say you are continuing the course with {where}."
     else:
@@ -1050,15 +1076,23 @@ async def open_session(
     retrieve: Retrieve,
     client: Any,
     on_status: Optional[Callable[[str], Awaitable[None]]] = None,
+    lesson_id: Optional[str] = None,
 ) -> Optional[TurnPrep]:
     """
-    The tutor's first words in a session. No topic question: resume the lesson in progress, otherwise start
-    the student's next unfinished course lesson. None when the tutor has no lessons yet.
+    The tutor's first words in a session. No topic question: start the lesson the student picked (`lesson_id`), or
+    resume the lesson in progress, or start their next unfinished one. None when the tutor has no lessons yet.
     """
     info = course.session_info(session_id)
     if not info or not info["tutor_id"] or not info["user_id"]:
         return None
     state = load_state(session_id)
+    lessons = course.outline(info["tutor_id"], info["user_id"])
+    started_before = any(l["percent"] or l["status"] == "completed" for l in lessons)
+    wanted = lesson_id or (info["course_lesson_id"] if is_unopened(session_id, state) else None)
+    chosen = next((l for l in lessons if l["id"] == wanted), None) if wanted else None
+    if chosen:
+        intro = "chosen" if lesson_id else "back" if started_before else "first"
+        return await start_course_lesson(session_id, chosen, client, on_status, intro=intro)
 
     if state.plan and not state.done:
         if state.paused:               # coming back after a break or an ended lesson: pick up where they left off
@@ -1068,12 +1102,10 @@ async def open_session(
         chunks, _ = await asyncio.to_thread(retrieve, focus[:600]) if focus else ([], False)
         return TurnPrep(chunks=chunks, in_bounds=True, directive=resume_directive(state, _first_name(info["user_name"])), mode="resume")
 
-    lessons = course.outline(info["tutor_id"], info["user_id"])
     if not lessons:
         return None
     upcoming = course.next_lesson(info["tutor_id"], info["user_id"])
     if upcoming:
-        started_before = any(l["status"] != "not_started" for l in lessons)
         return await start_course_lesson(session_id, upcoming, client, on_status, intro="back" if started_before else "first")
     return TurnPrep(
         chunks=[], in_bounds=True, mode="complete",

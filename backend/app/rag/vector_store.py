@@ -1,5 +1,5 @@
-import os
 import json
+import os
 import random
 import re
 import threading
@@ -9,7 +9,6 @@ import numpy as np
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 from google import genai
-from google.genai import types
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -151,6 +150,12 @@ class EmbeddedVectorStore:
                 self.embeddings = np.load(str(self.vectors_file))
                 with open(self.metadata_file, "r", encoding="utf-8") as f:
                     self.metadata = json.load(f)
+                if len(self.metadata) != len(self.embeddings):
+                    # Stopped between the two swaps. Adding appends, so the part both files share is still right.
+                    shared = min(len(self.metadata), len(self.embeddings))
+                    logger.error("The vector store files disagree (%s vectors, %s entries); keeping the first %s. "
+                                 "Upload the newest documents again.", len(self.embeddings), len(self.metadata), shared)
+                    self.embeddings, self.metadata = self.embeddings[:shared], self.metadata[:shared]
                 logger.info(f"Loaded {len(self.metadata)} vectors from local store.")
             except Exception as e:
                 logger.error(f"Failed to load vector store: {e}")
@@ -161,11 +166,19 @@ class EmbeddedVectorStore:
             self.metadata = []
 
     def _save(self):
-        """Persist current vectors and metadata to disk."""
+        """Persist to disk. Each file is written beside the old one and swapped in, so a crash never leaves half a file."""
         self.storage_dir.mkdir(parents=True, exist_ok=True)
-        np.save(str(self.vectors_file), self.embeddings)
-        with open(self.metadata_file, "w", encoding="utf-8") as f:
-            json.dump(self.metadata, f, indent=2)
+        new_vectors, new_metadata = self.vectors_file.with_suffix(".npy.new"), self.metadata_file.with_suffix(".json.new")
+        with open(new_vectors, "wb") as f:
+            np.save(f, self.embeddings)
+            f.flush()
+            os.fsync(f.fileno())
+        with open(new_metadata, "w", encoding="utf-8") as f:
+            json.dump(self.metadata, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(new_vectors, self.vectors_file)
+        os.replace(new_metadata, self.metadata_file)
 
     def add_chunks(self, document_id: str, filename: str, chunks: List[str], vectors: List[List[float]], tutor_id: Optional[str] = None):
         """Add document chunks and corresponding embedding vectors to index."""

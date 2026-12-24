@@ -24,7 +24,7 @@ interface SlideDeckProps {
   disabled: boolean;
   checkpoint?: string;         // phase the tutor is asking permission to start, e.g. "Practice"
   onAsk: (text: string) => void;
-  onFeedback: (messageId: string, rating: 1 | -1) => void;
+  onFeedback: (messageId: string, rating: 1 | -1, comment?: string) => void;
 }
 
 const QUICK = [
@@ -37,6 +37,25 @@ const QUICK = [
 const PROSE_SIZE = 'text-[1.4rem] sm:text-[1.9rem] leading-[1.4]';
 const LONG_SIZE = 'text-[1.1rem] sm:text-[1.4rem] leading-[1.5]';
 
+/** Optional: what was unclear. The thumbs down is already sent; this adds the reason. */
+const FeedbackComment: React.FC<{ onSend: (text: string) => void; onClose: () => void }> = ({ onSend, onClose }) => {
+  const [text, setText] = useState('');
+  return (
+    <form
+      className="anim-fade-in flex items-center gap-2 text-xs"
+      onSubmit={(e) => { e.preventDefault(); if (text.trim()) onSend(text.trim()); }}
+      onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}
+    >
+      <input
+        autoFocus value={text} onChange={(e) => setText(e.target.value)} maxLength={1000} aria-label="What was unclear?" placeholder="What was unclear? (optional)"
+        className="min-w-0 flex-1 rounded border border-white/25 bg-white/5 px-2.5 py-1.5 text-sm text-white placeholder-[#c3cbdb] focus:border-mark-300 focus:outline-none"
+      />
+      <button type="submit" disabled={!text.trim()} className="rounded bg-mark-300 px-2.5 py-1.5 font-semibold text-board-950 disabled:opacity-40">Send</button>
+      <button type="button" onClick={onClose} className="rounded px-2 py-1.5 text-[#d5dbe7] hover:bg-white/10">Close</button>
+    </form>
+  );
+};
+
 export const SlideDeck: React.FC<SlideDeckProps> = ({
   turns, streaming, thinking, thinkingLabel, followLive, speaking = false, cueState, starters, disabled, checkpoint, onAsk, onFeedback,
 }) => {
@@ -45,6 +64,7 @@ export const SlideDeck: React.FC<SlideDeckProps> = ({
     { turnCount: 0, turn: null, slide: null, dir: 'next' },
   );
   const [showSources, setShowSources] = useState(false);
+  const [explaining, setExplaining] = useState('');   // the reply the student marked unclear and may comment on
   const touchX = useRef<number | null>(null);
 
   const fresh = nav.turnCount === turns.length;
@@ -157,7 +177,7 @@ export const SlideDeck: React.FC<SlideDeckProps> = ({
               />
             </Suspense>
           </div>
-          <div className="mx-3 h-[30%] max-h-56 min-h-24 shrink-0 short:min-h-16 border-t border-white/10 sm:mx-5">
+          <div className="mx-3 h-[32%] max-h-60 min-h-24 shrink-0 short:min-h-16 border-t border-white/10 sm:mx-5">
             {turn && <WordsPanel key={turnIdx} content={turn.content} plain={!!turn.plain} drawingAt={drawingAt} live={isLive || (speaking && turnIdx === latest)} />}
           </div>
         </div>
@@ -252,6 +272,10 @@ export const SlideDeck: React.FC<SlideDeckProps> = ({
           </div>
         )}
 
+        {settled && explaining === turn.id && (
+          <FeedbackComment onClose={() => setExplaining('')} onSend={(text) => { onFeedback(turn.id, -1, text); setExplaining(''); }} />
+        )}
+
         {turn && (
           <div className={`flex items-center justify-between gap-x-4 gap-y-2 text-xs ${onBoard ? 'sm:flex-wrap' : 'flex-wrap'}`}>
             {/* Under the board, phones get one row that scrolls sideways, to leave the height to the drawing. */}
@@ -260,7 +284,7 @@ export const SlideDeck: React.FC<SlideDeckProps> = ({
                 <button
                   onClick={() => setShowSources((v) => !v)}
                   aria-expanded={showSources}
-                  className="inline-flex max-w-full items-center gap-1.5 rounded border border-white/20 px-2 py-1 text-[#d5dbe7] transition-colors hover:bg-white/10"
+                  className={`inline-flex max-w-full items-center gap-1.5 rounded border border-white/20 px-2 py-1 text-[#d5dbe7] transition-colors hover:bg-white/10 ${onBoard ? 'max-sm:order-last' : ''}`}
                 >
                   <FileText className="h-3.5 w-3.5 shrink-0" />
                   <span className="truncate">Source: {sourceNames[0]}{sourceNames.length > 1 ? ` +${sourceNames.length - 1}` : ''}</span>
@@ -287,7 +311,7 @@ export const SlideDeck: React.FC<SlideDeckProps> = ({
                 <button onClick={() => onFeedback(turn.id, 1)} aria-pressed={turn.feedback === 1} aria-label="This helped" className={`rounded p-1.5 transition-colors hover:bg-white/10 ${turn.feedback === 1 ? 'text-mark-300' : 'text-[#c3cbdb]'}`}>
                   <ThumbsUp className="h-4 w-4" />
                 </button>
-                <button onClick={() => onFeedback(turn.id, -1)} aria-pressed={turn.feedback === -1} aria-label="This was unclear" className={`rounded p-1.5 transition-colors hover:bg-white/10 ${turn.feedback === -1 ? 'text-mark-300' : 'text-[#c3cbdb]'}`}>
+                <button onClick={() => { onFeedback(turn.id, -1); setExplaining(turn.id); }} aria-pressed={turn.feedback === -1} aria-label="This was unclear" className={`rounded p-1.5 transition-colors hover:bg-white/10 ${turn.feedback === -1 ? 'text-mark-300' : 'text-[#c3cbdb]'}`}>
                   <ThumbsDown className="h-4 w-4" />
                 </button>
               </div>

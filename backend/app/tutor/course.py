@@ -1,14 +1,16 @@
 """
 Course outline and student progress.
 
-A tutor's outline is an ordered list of lessons built from its documents: one lesson per document,
-or several parts for a long document (PART_CHUNKS chunks each). Instructors can rename and reorder them.
+A tutor's outline is an ordered list of lessons built from its documents. Each document was divided into lessons by
+topic when it was read (app/ingestion/outline.py); one without such a plan is taught in parts of PART_CHUNKS chunks.
+Instructors can rename and reorder lessons.
 Progress is stored per student and lesson, so it follows the student across sessions and devices.
 """
+import json
 import math
 import re
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.db.database import get_db
 
@@ -21,11 +23,31 @@ def _title_from_filename(name: str) -> str:
     return (base[:80] or "Lesson")
 
 
+def _document_lessons(doc: Any) -> List[Tuple[str, int, int]]:
+    """(title, first chunk, end chunk) of each lesson in a document."""
+    try:
+        planned = json.loads(doc["lessons"] or "[]")
+        if planned and sum(l["chunks"] for l in planned) == doc["chunk_count"]:
+            out, start = [], 0
+            for lesson in planned:
+                out.append((lesson["title"], start, start + lesson["chunks"]))
+                start += lesson["chunks"]
+            return out
+    except (ValueError, KeyError, TypeError):
+        pass
+    parts = max(1, math.ceil(doc["chunk_count"] / PART_CHUNKS))
+    name = _title_from_filename(doc["filename"])
+    return [
+        (name + (f" (part {part + 1} of {parts})" if parts > 1 else ""), part * PART_CHUNKS, min((part + 1) * PART_CHUNKS, doc["chunk_count"]))
+        for part in range(parts)
+    ]
+
+
 def sync_outline(tutor_id: str) -> None:
     """Bring the outline in line with the tutor's documents, keeping order, custom titles and progress."""
     with get_db() as db:
         docs = db.execute(
-            "SELECT id, filename, chunk_count FROM documents WHERE tutor_id = ? AND status = 'READY' AND chunk_count > 0 "
+            "SELECT id, filename, chunk_count, lessons FROM documents WHERE tutor_id = ? AND status = 'READY' AND chunk_count > 0 "
             "ORDER BY created_at, seq",
             (tutor_id,),
         ).fetchall()
@@ -36,10 +58,7 @@ def sync_outline(tutor_id: str) -> None:
         next_position = max((r["position"] for r in existing), default=0)
 
         for doc in docs:
-            parts = max(1, math.ceil(doc["chunk_count"] / PART_CHUNKS))
-            for part in range(parts):
-                start, end = part * PART_CHUNKS, min((part + 1) * PART_CHUNKS, doc["chunk_count"])
-                title = _title_from_filename(doc["filename"]) + (f" (part {part + 1} of {parts})" if parts > 1 else "")
+            for part, (title, start, end) in enumerate(_document_lessons(doc)):
                 wanted.add((doc["id"], part))
                 row = by_key.get((doc["id"], part))
                 if row:

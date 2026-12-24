@@ -1,7 +1,9 @@
 import { useState, useRef } from 'react';
 import { ArrowUp, ArrowDown, X, UploadCloud, CheckCircle2, Clock, AlertCircle, FileText, Trash2, RefreshCw, Upload, Check, Loader2, FileSpreadsheet, FileType2, Library } from 'lucide-react';
 import type { DocumentItem } from '../../types';
-import { api } from '../../services/api';
+import { api, messageOf } from '../../services/api';
+import { useConfirm } from '../ui/Dialog';
+import { ACCEPT } from '../ui/fileTypes';
 
 interface DocumentManagerProps {
   token: string;
@@ -13,6 +15,7 @@ interface DocumentManagerProps {
 
 export const DocumentManager: React.FC<DocumentManagerProps> = ({ token, tutorId, documents, onRefresh, loading }) => {
   const [isUploading, setIsUploading] = useState(false);
+  const [confirm, confirmDialog] = useConfirm();
   const [updatingDocId, setUpdatingDocId] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
@@ -131,12 +134,12 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({ token, tutorId
   };
 
   const handleDelete = async (docId: string, filename: string) => {
-    if (!confirm(`Are you sure you want to delete "${filename}" from curriculum materials?`)) return;
+    if (!await confirm({ title: 'Delete this file?', body: `${filename} and its lessons will be removed from the course, along with students’ progress in them.`, action: 'Delete file', danger: true })) return;
     try {
       await api.deleteDocument(token, docId);
       onRefresh();
-    } catch (err: any) {
-      alert(`Delete error: ${err.message}`);
+    } catch (err) {
+      setUploadError(messageOf(err, 'The file could not be deleted'));
     }
   };
 
@@ -163,7 +166,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({ token, tutorId
   const typeStyle = (type: string) => {
     if (type === 'pdf') return { icon: FileType2, cls: 'bg-clay-50 text-clay-700' };
     if (type === 'csv') return { icon: FileSpreadsheet, cls: 'bg-board-50 text-board-700' };
-    if (type === 'docx' || type === 'doc') return { icon: FileText, cls: 'bg-board-50 text-board-600' };
+    if (type === 'docx') return { icon: FileText, cls: 'bg-board-50 text-board-600' };
     return { icon: FileText, cls: 'bg-ink-100 text-ink-600' };
   };
 
@@ -178,7 +181,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({ token, tutorId
         }`}
         style={{ animationDelay: '400ms' }}
       >
-        <input ref={fileInputRef} type="file" accept=".pdf,.docx,.txt,.md,.csv" multiple onChange={handleFileChange} className="hidden" id="curriculum-upload" disabled={isUploading} />
+        <input ref={fileInputRef} type="file" accept={ACCEPT} multiple onChange={handleFileChange} className="hidden" id="curriculum-upload" disabled={isUploading} />
         <label htmlFor="curriculum-upload" className="flex cursor-pointer flex-col items-center">
           <span className={`mb-4 flex h-14 w-14 items-center justify-center rounded-lg bg-board-800 text-[#f5efe4]`}>
             {isUploading ? <Loader2 className="h-7 w-7 animate-spin" /> : <UploadCloud className="h-7 w-7" />}
@@ -188,7 +191,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({ token, tutorId
               ? batchProgress ? `Reading ${batchProgress.total} documents…` : 'Reading and indexing your document…'
               : isDragging ? 'Drop to add to your course' : 'Drop course materials here'}
           </span>
-          <span className="mt-1 text-sm text-ink-500">or <span className="font-semibold text-board-600 underline underline-offset-2">browse files</span> · PDF, Word, text, Markdown or CSV</span>
+          <span className="mt-1 text-sm text-ink-500">or <span className="font-semibold text-board-600 underline underline-offset-2">browse files</span> · PDF, Word, text, Markdown, CSV or a photo of a page</span>
         </label>
 
         {uploadSuccess && (
@@ -287,7 +290,8 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({ token, tutorId
         )}
       </section>
 
-      <input ref={updateFileInputRef} type="file" accept=".pdf,.docx,.txt,.md,.csv" onChange={handleUpdateFileChange} className="hidden" />
+      {confirmDialog}
+      <input ref={updateFileInputRef} type="file" accept={ACCEPT} onChange={handleUpdateFileChange} className="hidden" />
     </div>
   );
 };

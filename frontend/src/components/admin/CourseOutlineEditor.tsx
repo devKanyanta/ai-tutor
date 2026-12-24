@@ -79,7 +79,7 @@ export const CourseOutlineEditor: React.FC<Props> = ({ token, tutorId, refreshKe
         </div>
       </div>
       <p className="mb-3 text-sm text-ink-500">
-        Students start at lesson 1 and are taken through the course in this order. Each document becomes a lesson; long documents are split into parts.
+        Students start at lesson 1 and are taken through the course in this order. Each file is divided into lessons by topic.
       </p>
       {lessons.length === 0 ? (
         <div className="card flex items-center gap-3 px-5 py-6 text-sm text-ink-500">

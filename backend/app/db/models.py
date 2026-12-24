@@ -1,6 +1,5 @@
 from pydantic import BaseModel, Field
 from typing import Optional, List, Literal
-from datetime import datetime
 
 class TutorCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
@@ -34,6 +33,8 @@ class NewSessionRequest(BaseModel):
 
 class OpenRequest(BaseModel):
     session_id: str = Field(min_length=1, max_length=100)
+    lesson_id: Optional[str] = Field(default=None, max_length=100)  # a lesson the student picked from the outline
+    restart: bool = False  # the student just cleared the current lesson, so earlier lessons' messages may remain
 
 class DocumentResponse(BaseModel):
     id: str
@@ -82,10 +83,10 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
 
 class FeedbackRequest(BaseModel):
-    session_id: str
-    message_id: str
+    session_id: str = Field(min_length=1, max_length=100)
+    message_id: str = Field(min_length=1, max_length=100)
     rating: Literal[1, -1]  # thumbs up / thumbs down
-    comment: Optional[str] = None
+    comment: Optional[str] = Field(default=None, max_length=1000)
 
 class FeedbackResponse(BaseModel):
     status: str

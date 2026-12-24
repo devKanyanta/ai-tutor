@@ -75,6 +75,19 @@ def _clip(value: Any, limit: int) -> str:
     return re.sub(r"\s+", " ", str(value if value is not None else "")).strip()[:limit]
 
 
+# Commands whose argument is already text, a name or chemistry, then any other command.
+_LATEX_KEEP = re.compile(
+    r"(\\(?:begin|end|text\w*|mathrm|mathbf|mathit|mathsf|operatorname\*?|ce|pu|color|textcolor|mbox|label|tag)\s*\{[^{}]*\}|\\[A-Za-z]+)"
+)
+_WORDS = re.compile(r"(?<![A-Za-z])[A-Za-z]{4,}(?:[ ]+[A-Za-z]{2,})*(?![A-Za-z])")
+
+
+def plain_words(latex: str) -> str:
+    """Set words as words: "Price > Cost" would otherwise be typeset as P·r·i·c·e, a product of variables."""
+    pieces = _LATEX_KEEP.split(latex)
+    return "".join(p if i % 2 else _WORDS.sub(lambda m: rf"\text{{{m.group(0)}}}", p) for i, p in enumerate(pieces))
+
+
 def _coord(value: Any) -> float:
     v = float(value)
     if v != v or v in (float("inf"), float("-inf")):
@@ -132,10 +145,21 @@ class WriteItem(_Item):
     style: Literal["title", "note", "bullet"] = "note"
     color: Color = "white"
 
+    @model_validator(mode="before")
+    @classmethod
+    def _misnamed(cls, data: Any) -> Any:
+        """The model sometimes calls the text something else ("content", "note"): take the longest other string."""
+        if isinstance(data, dict) and not data.get("text"):
+            others = [v for k, v in data.items() if k not in {"op", "id", "style", "color"} and isinstance(v, str) and v.strip()]
+            if others:
+                data = {**data, "text": max(others, key=len)}
+        return data
+
     @field_validator("text", mode="before")
     @classmethod
     def _t(cls, v):
         text = _clip(re.sub(r"[*_`#$]+", " ", str(v)) if not re.search(r"\w[_*]\w", str(v)) else str(v), MAX_TEXT)
+        text = re.sub(r"^(?:[•\-–*]\s+)+", "", text)   # the board adds its own bullets
         if not text:
             raise ValueError("nothing to write")
         return text
@@ -155,7 +179,7 @@ class MathItem(_Item):
             raise ValueError("empty maths")
         if _LATEX_FORBIDDEN.search(text):
             raise ValueError("unsupported LaTeX command")
-        return text
+        return plain_words(text)
 
 
 class DrawItem(_Item):
@@ -312,6 +336,7 @@ _MODELS = {
     "mark": MarkItem, "erase": EraseItem, "page": PageItem, "figure": FigureItem,
 }
 _SKETCH = ("draw", "icon", "plot")
+_CONNECTORS = ("arrow", "line", "curve")   # they join or point at things, so alone they are never a new drawing
 _ID_PREFIX = {"write": "t", "math": "m", "draw": "d", "icon": "i", "plot": "g", "mark": "k", "erase": "x", "page": "p", "figure": "f"}
 
 
@@ -348,10 +373,17 @@ class BoardState:
         self._count = 0
         self._turn_items = 0
         self._sketched_this_turn = False
+        self._pointed_this_turn = False              # at something on this page: the tutor is building on it
+        self._wiped = False
+
+    def new_lesson(self) -> None:
+        """Whatever is written next goes on a clean page, not under the end of the lesson before."""
+        self._wiped = bool(self.items)
 
     def begin_turn(self) -> None:
         self._turn_items = 0
         self._sketched_this_turn = False
+        self._pointed_this_turn = False
 
     def restore(self, saved: List[Dict[str, Any]]) -> None:
         """Replay items that were already validated and given ids (loaded from the database)."""
@@ -383,11 +415,13 @@ class BoardState:
     def apply_batch(self, raw_items: List[Any]) -> List[Dict[str, Any]]:
         """
         Validate the items the tutor drew together. A new drawing or a new title gets a clean page when an
-        earlier turn's drawing is still up, unless the tutor says it is adding to it ("add": true). The page
+        earlier turn's drawing is still up, unless the tutor is adding to it: it says so ("add": true), has just
+        pointed at something on it, or only draws arrows and lines. The page
         turns before the writing that goes with the drawing, so the two stay together.
         """
         ops = [validate_item(raw) or {} for raw in raw_items]
-        old_drawing = not self._sketched_this_turn and any(i["op"] in _SKETCH for i in self.items.values())
+        settled = self._wiped or self._sketched_this_turn or self._pointed_this_turn
+        old_drawing = not settled and any(i["op"] in _SKETCH for i in self.items.values())
         turn_at = -1
         if old_drawing:
             for i, (raw, item) in enumerate(zip(raw_items, ops)):
@@ -395,6 +429,10 @@ class BoardState:
                 if op == "page":
                     turn_at = -1
                     break
+                if op == "mark" and self._alias.get(item["target"], item["target"]) in self.items:
+                    break
+                if item.get("shape") in _CONNECTORS and not raw.get("add"):
+                    continue
                 new_drawing = op in _SKETCH and not raw.get("add")
                 new_title = op == "write" and item.get("style") == "title" and self._turn_items == 0
                 if new_drawing or new_title:
@@ -419,6 +457,10 @@ class BoardState:
             return []
         out: List[Dict[str, Any]] = []
         op = item["op"]
+        if self._wiped and op not in ("mark", "erase"):
+            self._wiped = False
+            if op != "page":
+                out.extend(self.apply({"op": "page"}))
         if op == "page" and not self.items:
             return []
         if op == "erase" and item["target"].lower() in ("all", "board", "everything"):
@@ -431,18 +473,27 @@ class BoardState:
             if target not in self.items and target not in self.earlier:
                 return []
             item["target"] = target
+        if op in ("write", "math"):
+            same = next((i for i in self.items.values() if i["op"] == op and _words_of(i) == _words_of(item)), None)
+            if same:   # already up there: writing it again only fills the page. Marks on it go to the first one.
+                self._alias[item.get("id", "")] = same["id"]
+                return []
         if op in _SKETCH:
             self._sketched_this_turn = True
+        if op == "mark" and item["target"] in self.items:
+            self._pointed_this_turn = True
         if op == "page":
-            self._sketched_this_turn = False
+            self._sketched_this_turn = self._pointed_this_turn = False
         item["id"] = self._unique_id(item.get("id", ""), op)
         self._place(item)
         out.append(item)
-        self._turn_items += len(out)
+        self._turn_items += 1
         return out
 
     def summary(self) -> str:
         """What the student can see, for the prompt."""
+        if self._wiped:
+            return "A clean page, ready for this new lesson."
         if not self.items and not self.earlier:
             return "The board is empty."
         lines = ["On the current page (id: what it is):"]
@@ -451,6 +502,10 @@ class BoardState:
             lines.append("On earlier pages (you can still mark these; the board turns back to them):")
             lines += [f"- {i['id']}: {_describe(i)}" for i in list(self.earlier.values())[-15:]]
         return "\n".join(lines)
+
+
+def _words_of(item: Dict[str, Any]) -> str:
+    return " ".join(str(item.get("text") or item.get("latex") or "").lower().split())
 
 
 def _describe(item: Dict[str, Any]) -> str:

@@ -1,13 +1,17 @@
 import asyncio
 import json
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
 from app.rag.retriever import retriever
 from app.tutor import course, lesson
 from app.tutor.memory import memory
+from fakes import offline  # noqa: F401
 from helpers import ADMIN, make_tutor, sign_up, upload_text
+
+pytestmark = pytest.mark.usefixtures("offline")
 
 LONG = " ".join(f"Sentence {i} about plate tectonics and how continents drift over geological time." for i in range(60))
 
@@ -112,6 +116,10 @@ def test_lessons_start_automatically_and_progress_is_saved_per_student():
             assert "Do NOT ask which topic" in prep.directive
             state = client.get(f"/api/chat/session/{sid}/state").json()
             assert state["course"]["current_position"] == 1 and state["course"]["completed"] == 0
+
+            # Until the tutor's first words arrive, opening again is still an opening, not a "welcome back".
+            assert asyncio.run(lesson.open_session(sid, retrieve, None)).mode == prep.mode
+            memory.add_message(sid, "assistant", "ok")
 
             # Opening again mid-lesson resumes instead of restarting.
             resumed = asyncio.run(lesson.open_session(sid, retrieve, None))

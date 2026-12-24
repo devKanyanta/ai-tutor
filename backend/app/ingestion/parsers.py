@@ -1,19 +1,31 @@
 import csv
-import io
 from pathlib import Path
-from typing import List, Dict, Any
 from pypdf import PdfReader
 from docx import Document as DocxDocument
+
+from app.ingestion.scans import IMAGE_TYPES, UnreadableFile, read_scanned_pages, transcribe
 
 class DocumentParser:
     """Extract text from various document formats: PDF, DOCX, TXT, MD, CSV (REQ-IN-01)."""
 
     @staticmethod
     def parse(file_path: Path, file_type: str) -> str:
+        """Plain text of a document. Raises UnreadableFile, with a message for the uploader, when it cannot be read."""
+        text = DocumentParser._parse(file_path, file_type)
+        # Some PDFs contain characters a database cannot store.
+        return text.replace("\x00", "").encode("utf-8", "ignore").decode("utf-8")
+
+    @staticmethod
+    def _parse(file_path: Path, file_type: str) -> str:
         ext = file_type.lower().lstrip(".")
-        if ext == "pdf":
+        if ext in IMAGE_TYPES:
+            text = transcribe(file_path.read_bytes(), IMAGE_TYPES[ext])
+            if not text:
+                raise UnreadableFile("We could not find any readable text in this photo. Try a sharper photo in good light.")
+            return text
+        elif ext == "pdf":
             return DocumentParser.parse_pdf(file_path)
-        elif ext in ("docx", "doc"):
+        elif ext == "docx":
             return DocumentParser.parse_docx(file_path)
         elif ext in ("txt", "text", "md", "markdown"):
             return DocumentParser.parse_text(file_path)
@@ -29,17 +41,24 @@ class DocumentParser:
 
     @staticmethod
     def parse_pdf(file_path: Path) -> str:
-        reader = PdfReader(str(file_path))
-        extracted_pages = []
-        for i, page in enumerate(reader.pages):
-            text = page.extract_text() or ""
-            if text.strip():
-                extracted_pages.append(f"[Page {i+1}]\n{text.strip()}")
-        return "\n\n".join(extracted_pages)
+        try:
+            reader = PdfReader(str(file_path))
+            if reader.is_encrypted and not reader.decrypt(""):
+                raise UnreadableFile("This PDF is locked with a password. Save a copy without the password and upload that.")
+            texts = [page.extract_text() or "" for page in reader.pages]
+        except UnreadableFile:
+            raise
+        except Exception as exc:
+            raise UnreadableFile("This PDF seems to be damaged. Try opening it and saving a new copy.") from exc
+        pages = read_scanned_pages(reader, texts)
+        return "\n\n".join(f"[Page {i + 1}]\n{text.strip()}" for i, text in enumerate(pages) if text and text.strip())
 
     @staticmethod
     def parse_docx(file_path: Path) -> str:
-        doc = DocxDocument(str(file_path))
+        try:
+            doc = DocxDocument(str(file_path))
+        except Exception as exc:
+            raise UnreadableFile("This Word file could not be opened. Save it again as .docx or PDF and upload that.") from exc
         paragraphs = []
         for p in doc.paragraphs:
             if p.text.strip():

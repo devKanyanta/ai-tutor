@@ -1,4 +1,4 @@
-import type { TrialStatus, AuthUser, CourseLesson, DocumentItem, Metrics, BatchUploadResult, LessonState, Tutor, TutorAdmin, TutorInput } from '../types';
+import type { TrialStatus, AuthUser, CourseLesson, DocumentItem, Metrics, BatchUploadResult, FeedbackRow, LessonNotes, LessonState, StudentRow, Tutor, TutorAdmin, TutorInput } from '../types';
 
 // Relative by default: Vite proxies /api in dev, and the backend (or reverse proxy) serves it in production.
 export const BASE_URL: string = import.meta.env.VITE_API_BASE || '/api';
@@ -40,6 +40,21 @@ async function errorText(res: Response, fallback: string): Promise<string> {
   return fallback;
 }
 
+/** What to tell the person when a call failed. A dropped connection surfaces as a TypeError with a technical message. */
+export const messageOf = (err: unknown, fallback = 'Something went wrong. Please try again.'): string => {
+  if (err instanceof TypeError) return 'We can’t reach Socratic. Check your connection and try again.';
+  return err instanceof Error && err.message ? err.message : fallback;
+};
+
+const adminHeaders = (token: string) => ({ headers: { Authorization: `Bearer ${token}` } });
+
+async function adminGet(token: string, path: string, fallback: string): Promise<Response> {
+  const res = await fetch(`${BASE_URL}/admin${path}`, adminHeaders(token));
+  if (res.status === 401) throw new Error(UNAUTHORIZED);
+  if (!res.ok) throw new Error(await errorText(res, fallback));
+  return res;
+}
+
 export const api = {
   // Student accounts
   signup: async (name: string, email: string, password: string): Promise<{ token: string; user: AuthUser }> => {
@@ -54,11 +69,53 @@ export const api = {
     return res.json();
   },
 
+  /** The signed-in student, or null when the sign-in was rejected. Throws when the server can't be asked. */
   me: async (): Promise<AuthUser | null> => {
     if (!getUserToken()) return null;
     const res = await fetch(`${BASE_URL}/auth/me`, { headers: userAuthHeaders() });
-    if (!res.ok) return null;
+    if (res.status === 401) return null;
+    if (!res.ok) throw new Error('Could not check your sign-in');
     return (await res.json()).user;
+  },
+
+  forgotPassword: async (email: string): Promise<{ emailed: boolean }> => {
+    const res = await fetch(`${BASE_URL}/auth/forgot`, jsonBody({ email }));
+    if (!res.ok) throw new Error(await errorText(res, 'Could not send your request'));
+    return res.json();
+  },
+
+  resetPassword: async (token: string, password: string): Promise<{ token: string; user: AuthUser }> => {
+    const res = await fetch(`${BASE_URL}/auth/reset`, jsonBody({ token, password }));
+    if (!res.ok) throw new Error(await errorText(res, 'Could not change your password'));
+    return res.json();
+  },
+
+  updateProfile: async (name: string, email: string, currentPassword: string): Promise<AuthUser> => {
+    const res = await studentFetch('/auth/me', { ...jsonBody({ name, email, current_password: currentPassword }), method: 'PATCH' });
+    if (!res.ok) throw new Error(await errorText(res, 'Could not save your details'));
+    return (await res.json()).user;
+  },
+
+  changePassword: async (currentPassword: string, newPassword: string): Promise<void> => {
+    const res = await studentFetch('/auth/password', jsonBody({ current_password: currentPassword, new_password: newPassword }));
+    if (!res.ok) throw new Error(await errorText(res, 'Could not change your password'));
+  },
+
+  signOutOthers: async (): Promise<number> => {
+    const res = await studentFetch('/auth/logout-others', { method: 'POST' });
+    if (!res.ok) throw new Error(await errorText(res, 'Could not sign out your other devices'));
+    return (await res.json()).signed_out;
+  },
+
+  exportMyData: async (): Promise<unknown> => {
+    const res = await studentFetch('/auth/export');
+    if (!res.ok) throw new Error(await errorText(res, 'Could not prepare your data'));
+    return res.json();
+  },
+
+  deleteAccount: async (password: string): Promise<void> => {
+    const res = await studentFetch('/auth/delete', jsonBody({ password }));
+    if (!res.ok) throw new Error(await errorText(res, 'Could not delete your account'));
   },
 
   logout: async () => {
@@ -113,6 +170,13 @@ export const api = {
     return res.json();
   },
 
+  getNotes: async (tutorId: string): Promise<{ tutor: Tutor; lessons: LessonNotes[] } | null> => {
+    const res = await studentFetch(`/chat/tutors/${encodeURIComponent(tutorId)}/notes`);
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error('Failed to load your notes');
+    return res.json();
+  },
+
   resetLesson: async (sessionId: string): Promise<LessonState> => {
     const res = await studentFetch(`/chat/session/${encodeURIComponent(sessionId)}/lesson/reset`, { method: 'POST' });
     if (!res.ok) throw new Error('Failed to reset lesson');
@@ -144,6 +208,21 @@ export const api = {
     }
     return res.json();
   },
+
+  // Operator: students and feedback
+  getStudents: async (token: string, search: string, offset: number): Promise<{ total: number; students: StudentRow[] }> =>
+    (await adminGet(token, `/students?limit=50&offset=${offset}&search=${encodeURIComponent(search)}`, 'Could not load the students')).json(),
+
+  downloadStudents: async (token: string): Promise<Blob> => (await adminGet(token, '/students.csv', 'Could not export the students')).blob(),
+
+  createResetLink: async (token: string, userId: string): Promise<{ path: string; hours: number }> => {
+    const res = await fetch(`${BASE_URL}/admin/students/${encodeURIComponent(userId)}/reset-link`, { method: 'POST', ...adminHeaders(token) });
+    if (res.status === 401) throw new Error(UNAUTHORIZED);
+    if (!res.ok) throw new Error(await errorText(res, 'Could not make a reset link'));
+    return res.json();
+  },
+
+  getFeedback: async (token: string): Promise<FeedbackRow[]> => (await (await adminGet(token, '/feedback?limit=100', 'Could not load the feedback')).json()).feedback,
 
   // Instructor tutor management
   getAdminTutors: async (token: string): Promise<TutorAdmin[]> => {
@@ -256,8 +335,9 @@ export const api = {
     return res.json();
   },
 
-  getMetrics: async (token: string, tutorId: string): Promise<Metrics> => {
-    const res = await fetch(`${BASE_URL}/admin/metrics?tutor_id=${encodeURIComponent(tutorId)}`, {
+  /** For one tutor, or for everything when `tutorId` is left out. */
+  getMetrics: async (token: string, tutorId?: string): Promise<Metrics> => {
+    const res = await fetch(`${BASE_URL}/admin/metrics${tutorId ? `?tutor_id=${encodeURIComponent(tutorId)}` : ''}`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (res.status === 401) throw new Error(UNAUTHORIZED);

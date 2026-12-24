@@ -3,7 +3,7 @@
 `seq` identity columns give a reliable insertion order (what SQLite's implicit rowid used to provide).
 """
 from sqlalchemy import (
-    BigInteger, Boolean, Column, Date, DateTime, ForeignKey, Identity, Index, Integer, MetaData, PrimaryKeyConstraint,
+    BigInteger, Column, Date, DateTime, ForeignKey, Identity, Index, Integer, MetaData, PrimaryKeyConstraint,
     Table, Text, func,
 )
 
@@ -42,6 +42,14 @@ auth_tokens = Table(
     Column("expires_at", DateTime(timezone=True), nullable=False),
 )
 
+password_resets = Table(
+    "password_resets", metadata,
+    Column("token_hash", Text, primary_key=True),
+    Column("user_id", Text, ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    _created(),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+)
+
 # A tutor belongs to the student who created it (owner_id). Tutors made in the instructor studio have no owner.
 tutors = Table(
     "tutors", metadata,
@@ -68,6 +76,7 @@ documents = Table(
     Column("chunk_count", Integer, server_default="0"),
     Column("status", Text, nullable=False),  # PENDING, INDEXING, READY, FAILED
     Column("error_message", Text),
+    Column("lessons", Text),  # JSON [{"title", "chunks"}] in order (see app/ingestion/outline.py); null: equal parts
     _created(),
     _updated(),
     Index("idx_documents_tutor", "tutor_id"),
@@ -108,6 +117,7 @@ lesson_progress = Table(
     Column("percent", Integer, nullable=False, server_default="0"),
     _updated(),
     Column("completed_at", DateTime(timezone=True)),
+    Column("notes", Text),  # JSON study notes from the lesson plan (see app/tutor/notes.py)
     PrimaryKeyConstraint("user_id", "lesson_id", name="pk_lesson_progress"),
 )
 
@@ -145,7 +155,9 @@ messages = Table(
     Column("visuals", Text),  # JSON array of validated visualization specs (see app/tutor/visuals.py)
     Column("board", Text),  # JSON array of what the tutor wrote and drew on the board (see app/tutor/board.py)
     _created(),
+    Column("lesson_id", Text, ForeignKey("course_lessons.id", ondelete="SET NULL", name="fk_messages_lesson")),
     Index("idx_messages_session", "session_id", "seq"),
+    Index("idx_messages_lesson", "lesson_id"),
 )
 
 feedback = Table(

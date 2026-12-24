@@ -1,64 +1,82 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { VoiceOrb } from '../lesson/VoiceOrb';
 import type { VoiceLevels } from '../lesson/useVoiceLesson';
+import type { BoardItem } from '../board/types';
+import type { Entry } from '../board/pages';
 
-const SCRIPT = [
-  { slide: 'Plants don’t eat soil. So where does a tree’s mass actually come from?', who: 'tutor' as const },
-  { slide: 'Most of it is carbon, pulled from the air as carbon dioxide and built into sugars using light.', who: 'tutor' as const },
-  { slide: 'Before I go on: what do you think happens to the oxygen?', who: 'tutor' as const },
-  { slide: '', who: 'you' as const, said: 'Does the plant breathe it out?' },
+const DemoBoard = lazy(() => import('../board/DemoBoard'));
+
+interface Scene { who: 'tutor' | 'you'; words: string; seconds: number; draws: BoardItem[] }
+
+const SCENES: Scene[] = [
+  {
+    who: 'tutor', seconds: 5.5, words: 'Plants don’t eat soil. So where does a tree’s mass actually come from?',
+    draws: [
+      { id: 't', op: 'write', style: 'title', text: 'Where does a tree get its mass?', color: 'yellow' },
+      { id: 'tree', op: 'icon', name: 'tree-pine', x: 55, y: 62, size: 40, label: '', color: 'green' },
+    ],
+  },
+  {
+    who: 'tutor', seconds: 8.5, words: 'Mostly from the air. It takes in carbon dioxide, and uses sunlight to turn it into sugar.',
+    draws: [
+      { id: 'sun', op: 'icon', name: 'sun', x: 16, y: 16, size: 20, label: '', color: 'yellow' },
+      { id: 'light', op: 'draw', shape: 'arrow', points: [[27, 27], [41, 44]], label: 'light', color: 'yellow', fill: false, dashed: false },
+      { id: 'co2', op: 'draw', shape: 'arrow', points: [[92, 30], [70, 50]], label: 'CO₂', color: 'blue', fill: false, dashed: false },
+      { id: 'n1', op: 'write', style: 'bullet', text: 'carbon comes from the air', color: 'white' },
+      { id: 'n2', op: 'write', style: 'bullet', text: 'light powers the change', color: 'white' },
+    ],
+  },
+  {
+    who: 'tutor', seconds: 6.5, words: 'Here it is as an equation. What do you think happens to the oxygen?',
+    draws: [{ id: 'eq', op: 'math', latex: '\\text{CO}_2 + \\text{H}_2\\text{O} \\rightarrow \\text{sugar} + \\text{O}_2', color: 'white' }],
+  },
+  { who: 'you', seconds: 3.5, words: 'Does the plant breathe it out?', draws: [] },
+  {
+    who: 'tutor', seconds: 6, words: 'Exactly. It leaves through the leaves, and that’s the oxygen you’re breathing now.',
+    draws: [
+      { id: 'o2', op: 'draw', shape: 'arrow', points: [[72, 66], [94, 72]], label: 'O₂', color: 'pink', fill: false, dashed: false },
+      { id: 'm', op: 'mark', kind: 'underline', target: 'eq', color: 'orange' },
+    ],
+  },
 ];
 
-/** A scripted preview of the lesson screen for the landing page (no network, no mic). */
+/** A short scripted lesson for the landing page (no network, no mic). It plays once and stays on the finished board. */
 export const DemoLesson: React.FC = () => {
   const levels = useRef<VoiceLevels>({ mic: 0, tutor: 0 });
   const [step, setStep] = useState(0);
-  const [said, setSaid] = useState('');
+  const over = step >= SCENES.length;
+  const scene = SCENES[Math.min(step, SCENES.length - 1)];
+  const question = step >= 3 ? SCENES[3].words : '';
 
   useEffect(() => {
+    if (over) { levels.current = { mic: 0, tutor: 0 }; return; }
     const pulse = window.setInterval(() => {
-      const who = SCRIPT[step].who;
       const v = 0.25 + Math.random() * 0.6;
-      levels.current = who === 'tutor' ? { mic: 0, tutor: v } : { mic: v, tutor: 0 };
+      levels.current = scene.who === 'tutor' ? { mic: 0, tutor: v } : { mic: v, tutor: 0 };
     }, 110);
-    const next = window.setTimeout(() => {
-      const n = (step + 1) % SCRIPT.length;
-      setStep(n);
-      if (n === 0) setSaid('');
-      if (SCRIPT[n].who === 'you') setSaid(SCRIPT[n].said ?? '');
-    }, SCRIPT[step].who === 'you' ? 3200 : 4200);
+    const next = window.setTimeout(() => setStep((s) => s + 1), scene.seconds * 1000);
     return () => { window.clearInterval(pulse); window.clearTimeout(next); };
-  }, [step]);
+  }, [scene, over]);
 
-  const current = SCRIPT[step];
-  const slideStep = current.who === 'tutor' ? step : 2;
-  const status = current.who === 'tutor' ? 'Tutor is speaking' : 'Listening to you';
+  const entries = useMemo<Entry[]>(
+    () => SCENES.slice(0, step + 1).flatMap((s, turn) => s.draws.map((item) => ({ item, turn, live: true }))),
+    [step],
+  );
 
   return (
-    <div className="overflow-hidden rounded-xl border border-ink-300 bg-surface shadow-[0_24px_60px_-24px_rgba(20,43,35,0.35)]" aria-label="Example lesson" role="img">
-      <div className="flex items-center justify-between border-b border-ink-200 px-4 py-2.5 text-[11px] text-ink-500">
-        <span className="font-serif text-sm font-semibold text-ink-800">Socratic</span>
-        <span className="rounded bg-board-800 px-2 py-0.5 font-medium text-[#f5efe4]">Learn</span>
+    <div
+      className="overflow-hidden rounded-xl border border-ink-300 bg-surface shadow-[0_24px_60px_-24px_rgba(17,34,64,0.45)]" role="img"
+      aria-label="Example lesson: the tutor explains where a tree’s mass comes from while drawing a tree, the sun and the equation on a board, and the student answers a question"
+    >
+      <div className="on-dark bg-board-900 p-3 text-[#f5efe4] sm:p-4">
+        <div className="aspect-[1600/820]"><Suspense fallback={null}><DemoBoard entries={entries} /></Suspense></div>
       </div>
-      <div className="grid sm:grid-cols-[1fr_13.5rem]">
-        <div className="on-dark relative min-h-[15rem] bg-board-900 p-6 sm:min-h-[19rem] sm:p-8">
-          <div className="pointer-events-none absolute inset-2.5 rounded border border-white/10" />
-          <p className="relative text-[11px] uppercase tracking-[0.14em] text-[#c3cbdb]">Slide {slideStep + 1} / 3</p>
-          <p key={slideStep} className="anim-fade-in relative mt-5 font-serif text-[1.35rem] leading-snug text-[#f5efe4] sm:text-[1.6rem]">
-            {SCRIPT[slideStep].slide.split(/(carbon dioxide|oxygen)/).map((part, i) =>
-              /^(carbon dioxide|oxygen)$/.test(part) ? <strong key={i} className="font-semibold text-mark-300">{part}</strong> : part)}
-          </p>
-          <div className="absolute bottom-4 left-8 flex gap-1.5" aria-hidden="true">
-            {[0, 1, 2].map((i) => <span key={i} className={`h-1.5 rounded-full transition-all duration-300 ${i === slideStep ? 'w-6 bg-mark-300' : 'w-1.5 bg-white/30'}`} />)}
-          </div>
-        </div>
-        <div className="flex flex-col items-center border-t border-ink-200 p-5 sm:border-l sm:border-t-0">
-          <VoiceOrb levelsRef={levels} mode="live" className="aspect-square w-36" />
-          <p className="mt-2 text-xs font-semibold text-ink-800">{status}</p>
-          <div className="mt-4 w-full border-t border-ink-100 pt-3">
-            <p className="mb-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-ink-400">You said</p>
-            <p className={`min-h-[3rem] border-l-2 pl-2.5 font-serif text-[0.95rem] leading-snug transition-opacity duration-500 ${said ? 'border-clay-500 text-ink-900 opacity-100' : 'border-transparent opacity-0'}`}>{said || ' '}</p>
-          </div>
+      <div className="flex items-center gap-4 p-4 sm:gap-5 sm:p-5">
+        <VoiceOrb levelsRef={levels} mode={over ? 'idle' : 'live'} className="aspect-square w-20 shrink-0 sm:w-24" />
+        <div className="min-h-[7.25rem] min-w-0 flex-1 sm:min-h-[6.5rem]">
+          <p className="text-xs font-semibold text-ink-500">{scene.who === 'tutor' ? 'Tutor' : 'You'}</p>
+          <p key={step} className={`anim-fade-in mt-1 leading-snug ${scene.who === 'tutor' ? 'text-ink-900' : 'border-l-2 border-clay-500 pl-2.5 text-ink-900'}`}>{scene.words}</p>
+          {scene.who === 'tutor' && question && <p className="mt-2 text-sm text-ink-500">You asked: {question}</p>}
         </div>
       </div>
     </div>

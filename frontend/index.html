@@ -8,15 +8,23 @@
     <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/favicon-180.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Socratic is a study tutor that teaches only from your course materials. Talk it through or type, and follow along on the board." />
+    <title>Socratic: a tutor that teaches from your course</title>
+    <meta name="description" content="Upload your course notes and get a tutor that teaches them to you, by voice or text, drawing on a board as it explains. Free trial." />
     <meta name="theme-color" content="#112240" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-    <title>Socratic — a tutor that teaches from your course</title>
+    <link rel="manifest" href="/site.webmanifest" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Socratic" />
+    <meta property="og:title" content="A tutor that teaches from your course" />
+    <meta property="og:description" content="Upload your course notes and Socratic teaches them to you, by voice or text, drawing on a board as it explains." />
+    <!-- Social networks need a full address here: set VITE_SITE_URL when building for production. -->
+    <meta property="og:image" content="%VITE_SITE_URL%/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
   </head>
   <body>
     <div id="root"></div>
+    <noscript>Socratic needs JavaScript. Please turn it on in your browser settings and reload.</noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

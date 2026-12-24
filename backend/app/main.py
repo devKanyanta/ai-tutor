@@ -6,8 +6,11 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import settings
+from app.core.headers import SecurityHeaders
+from app.core.security import default_admin_credentials
 from app.db.database import get_db, init_db
 from app.rag.vector_store import vector_store
+from app.tutor import manage
 from app.api.admin import router as admin_router
 from app.api.chat import router as chat_router
 from app.api.auth import router as auth_router
@@ -31,8 +34,10 @@ async def lifespan(app: FastAPI):
         owners = {r["id"]: r["tutor_id"] for r in db.execute("SELECT id, tutor_id FROM documents WHERE tutor_id IS NOT NULL")}
     if owners and vector_store.backfill_tutor_ids(owners):
         logger.info("Assigned existing indexed chunks to their tutors.")
-    if settings.ADMIN_PASSWORD == "admin123" or settings.ADMIN_TOKEN == "tutor-admin-secret-token":
-        logger.warning("SECURITY: default ADMIN_PASSWORD/ADMIN_TOKEN in use. Set your own before exposing this server.")
+    if interrupted := manage.fail_interrupted_documents():
+        logger.warning("%s document(s) were still being read when the server stopped; marked as failed.", interrupted)
+    if default_admin_credentials():
+        logger.warning("SECURITY: default ADMIN_PASSWORD/ADMIN_TOKEN in use. The studio only opens on this machine until you set your own.")
     if not settings.GEMINI_API_KEY:
         logger.warning("GEMINI_API_KEY is not set: running in offline mode (no AI responses, no voice lessons).")
     yield
@@ -54,6 +59,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.add_middleware(SecurityHeaders)
 
 # Register API routes
 app.include_router(health_router, prefix=settings.API_V1_STR)

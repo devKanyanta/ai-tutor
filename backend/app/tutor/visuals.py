@@ -296,6 +296,14 @@ class Atom(_Base):
     @classmethod
     def _el(cls, v): return re.sub(r"[^A-Za-z]", "", str(v))[:2] or "C"
 
+    @model_validator(mode="before")
+    @classmethod
+    def _position_list(cls, v):
+        """Shapes take "position": [x, y, z], so the tutor sometimes writes atoms that way too."""
+        if isinstance(v, dict) and isinstance(v.get("position"), list) and not {"x", "y", "z"} & v.keys():
+            v = {**v, **dict(zip("xyz", v["position"]))}
+        return v
+
     @field_validator("x", "y", "z")
     @classmethod
     def _n(cls, v): return _num(v)
@@ -374,6 +382,8 @@ class ThreeConfig(_Base):
     def _content(self):
         if self.template == "molecule" and not self.atoms:
             raise ValueError("a molecule needs atoms")
+        if self.template == "molecule" and len(self.atoms) > 1 and len({(a.x, a.y, a.z) for a in self.atoms}) == 1:
+            raise ValueError("every atom is in the same place")
         if self.template == "solar_system" and not self.bodies:
             raise ValueError("a solar system needs bodies")
         if self.template == "shapes" and not self.shapes:

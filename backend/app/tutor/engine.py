@@ -1,11 +1,11 @@
 import asyncio
-import json
 import logging
-from typing import AsyncGenerator, Dict, Any, List
+from typing import Any, AsyncGenerator, Dict, List, Optional
 from google import genai
 from google.genai import types
 
 from app.core.config import settings
+from app.core.security import anonymize_text
 from app.rag.retriever import retriever
 from app.rag.vector_store import vector_store
 from app.tutor.prompts import (
@@ -20,6 +20,8 @@ from app.tutor import board, course, lesson, visuals
 from app.tutor.memory import memory
 
 logger = logging.getLogger(__name__)
+
+REPLY_FAILED = "The tutor couldn't answer just now. Please try again."
 
 class TutorEngine:
     """
@@ -36,13 +38,15 @@ class TutorEngine:
             except Exception as e:
                 logger.warning(f"Failed to initialize Gemini Client in TutorEngine: {e}")
 
-    async def stream_response(self, session_id: str, user_message: str, opening: bool = False) -> AsyncGenerator[Dict[str, Any], None]:
+    async def stream_response(
+        self, session_id: str, user_message: str, opening: bool = False, lesson_id: Optional[str] = None
+    ) -> AsyncGenerator[Dict[str, Any], None]:
         """
         Stream tutor response via Server-Sent Events (SSE).
         Yields dictionaries with event types: 'sources', 'token', 'board', 'visualization', 'done', 'error'.
 
         With opening=True there is no student message: the tutor speaks first and starts (or resumes)
-        the student's course lesson instead of asking what to study.
+        the student's course lesson instead of asking what to study. lesson_id: the lesson they picked, if any.
         """
         # Ensure session exists
         session_id = memory.get_or_create_session(session_id)
@@ -52,9 +56,11 @@ class TutorEngine:
                 and course.session_course(session_id):
             opening = True
 
-        # Record user message in memory
+        # Record user message in memory (once: the student may be retrying after a failed reply)
         if not opening:
-            memory.add_message(session_id=session_id, role="user", content=user_message)
+            newest = memory.get_recent_messages(session_id, 1)
+            if not (newest and newest[0]["role"] == "user" and newest[0]["content"] == anonymize_text(user_message)):
+                memory.add_message(session_id=session_id, role="user", content=user_message)
 
         # 1. Guardrail Check: Jailbreak / Prompt Injection (REQ-AI-04)
         if not opening and check_jailbreak_attempt(user_message):
@@ -94,7 +100,8 @@ class TutorEngine:
 
         # 2.5 Special Handling for Simple Conversational Greetings
         # If the student simply says "hey", "hello", "hi", etc., greet them warmly without dumping irrelevant chunks!
-        if not opening and is_simple_greeting(user_message):
+        # In the middle of a lesson the lesson itself carries on: asking what to study would lose the student's place.
+        if not opening and is_simple_greeting(user_message) and not lesson.load_state(session_id).plan:
             greeting_prompt = (
                 f"{SOCRATIC_TUTOR_SYSTEM_PROMPT}\n\n"
                 f"The student just initiated or greeted the session with: \"{user_message}\".\n"
@@ -173,7 +180,7 @@ class TutorEngine:
         if opening:
             user_message = "(The student has just opened the lesson.)"
             prep_task = asyncio.create_task(lesson.open_session(
-                session_id, retriever.for_tutor(tutor_id), self.client, on_status
+                session_id, retriever.for_tutor(tutor_id), self.client, on_status, lesson_id
             ))
         else:
             prep_task = asyncio.create_task(lesson.prepare_turn(
@@ -245,6 +252,8 @@ class TutorEngine:
 
         # What the student can already see on the board, so the tutor can build on it or point back at it.
         board_state = board.load_board(past_turns)
+        if prep.new_plan or lesson.is_unopened(session_id, lesson.load_state(session_id)):
+            board_state.new_lesson()
 
         full_prompt = (
             f"{SOCRATIC_TUTOR_SYSTEM_PROMPT}\n"
@@ -332,13 +341,12 @@ class TutorEngine:
             for event in viz_events(viz_filter.flush()):
                 yield event
 
-            if gemini_error and not full_response_text:
-                logger.error(f"Gemini streaming failed after retries: {gemini_error}")
-                fallback = self._generate_socratic_fallback(user_message, chunks)
-                for token in fallback.split(" "):
-                    full_response_text += token + " "
-                    yield {"type": "token", "content": token + " "}
-                    await asyncio.sleep(0.02)
+            cut_off = gemini_error and not full_response_text.rstrip(" \n*_)\"'”’").endswith((".", "?", "!"))
+            if cut_off or (not full_response_text and not board_items):
+                # Nothing is saved, so this costs no allowance and trying again repeats the same step of the lesson.
+                logger.error("No complete reply from Gemini: %s", gemini_error or "it answered with nothing")
+                yield {"type": "error", "message": REPLY_FAILED}
+                return
         else:
             # Fallback simulator for offline/test environments
             fallback = self._generate_socratic_fallback(user_message, chunks)
