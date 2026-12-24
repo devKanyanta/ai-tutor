@@ -50,16 +50,19 @@ async def create_trial_tutor(
     if ext not in manage.ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=400, detail=manage.unsupported_message(ext))
     # Reading a file costs AI time even if the tutor is deleted right after, so making and deleting on repeat is limited.
-    ratelimit.limit(f"create-tutor:{user['id']}", 12, 86400, "You've made a lot of tutors today. Please try again tomorrow.")
+    exempt = trial.is_exempt(user["id"])
+    cap = trial.limits(exempt)
+    if not exempt:
+        ratelimit.limit(f"create-tutor:{user['id']}", 12, 86400, "You've made a lot of tutors today. Please try again tomorrow.")
 
-    max_bytes = settings.TRIAL_MAX_UPLOAD_MB * 1024 * 1024
+    max_bytes = cap["max_upload_mb"] * 1024 * 1024
     content = await file.read(max_bytes + 1)
     if not content:
         raise HTTPException(status_code=400, detail="That file is empty.")
     if len(content) > max_bytes:
         raise HTTPException(
             status_code=413,
-            detail=f"During the trial a course file can be up to {settings.TRIAL_MAX_UPLOAD_MB} MB. Try a smaller file or one chapter at a time.",
+            detail=f"During the trial a course file can be up to {cap['max_upload_mb']} MB. Try a smaller file or one chapter at a time.",
         )
 
     tutor_id, doc_id = str(uuid.uuid4()), str(uuid.uuid4())
@@ -68,10 +71,10 @@ async def create_trial_tutor(
         # Serialise per student so two quick requests can't both slip under the tutor limit.
         db.execute("SELECT id FROM users WHERE id = ? FOR UPDATE", (user["id"],)).fetchone()
         owned = db.execute("SELECT COUNT(*) AS n FROM tutors WHERE owner_id = ?", (user["id"],)).fetchone()["n"]
-        if owned >= settings.TRIAL_MAX_TUTORS:
+        if owned >= cap["max_tutors"]:
             raise HTTPException(
                 status_code=403,
-                detail=f"The free trial allows {settings.TRIAL_MAX_TUTORS} tutors. Delete one to make another.",
+                detail=f"The free trial allows {cap['max_tutors']} tutors. Delete one to make another.",
             )
         db.execute(
             "INSERT INTO tutors (id, owner_id, name, subject, description) VALUES (?, ?, ?, ?, ?)",

@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     TRIAL_MAX_UPLOAD_MB: int = 5           # size of the single course file per tutor
     TRIAL_DAILY_TURNS: int = 40            # tutor replies per student per day (text and voice)
     TRIAL_DAILY_VOICE_MINUTES: int = 10    # live voice time per student per day
+    TRIAL_EXEMPT_EMAILS: str = ""          # comma-separated accounts without trial limits, e.g. your own for testing
 
     # Email (optional): lets students reset a forgotten password themselves. All three of SMTP_HOST, EMAIL_FROM and
     # PUBLIC_URL are needed. Without them, the operator makes reset links in the studio.

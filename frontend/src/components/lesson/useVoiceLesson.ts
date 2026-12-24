@@ -262,6 +262,7 @@ export function useVoiceLesson({ sessionId, onEvent, onActiveChange }: VoiceLess
       socket = new WebSocket(apiUrl.toString(), ['bearer', getUserToken()]);
       socketRef.current = socket;
 
+      let refusal = '';   // the server's own explanation, when it turns the lesson down
       const ready = new Promise<boolean>((resolve) => {
         readyResolverRef.current = resolve;
         const timeout = window.setTimeout(() => {
@@ -282,6 +283,7 @@ export function useVoiceLesson({ sessionId, onEvent, onActiveChange }: VoiceLess
             readyResolverRef.current = null;
           } else if (packet.type === 'error') {
             const message = typeof packet.message === 'string' ? packet.message : 'Voice connection failed.';
+            refusal = message;
             setError(message);
             setStatus('error');
             window.clearTimeout(timeout);
@@ -332,7 +334,7 @@ export function useVoiceLesson({ sessionId, onEvent, onActiveChange }: VoiceLess
         }, { once: true });
       });
 
-      if (!await ready) throw new Error('The voice service did not become ready. Check the Gemini setup or continue in text chat.');
+      if (!await ready) throw new Error(refusal || 'The voice service is not answering. Please try again in a minute, or continue in text chat.');
 
       const microphone = audioContext.createMediaStreamSource(stream);
       const processor = audioContext.createScriptProcessor(4096, 1, 1);

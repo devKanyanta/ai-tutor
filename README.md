@@ -168,6 +168,7 @@ All settings are environment variables, or entries in `backend/.env`.
 |---|---|---|
 | `DATABASE_URL` | Yes | PostgreSQL connection string, e.g. `postgresql+psycopg://user:password@localhost:5432/ai_tutor`. Defaults to the local socket database `ai_tutor`. |
 | `TRIAL_MAX_TUTORS` / `TRIAL_MAX_UPLOAD_MB` / `TRIAL_DAILY_TURNS` / `TRIAL_DAILY_VOICE_MINUTES` | No | Free-trial limits per student. Defaults 2 / 5 / 40 / 10. |
+| `TRIAL_EXEMPT_EMAILS` | No | Comma-separated emails of accounts without trial limits, such as your own for testing. Create the account before you list it, because sign-up doesn't verify addresses. |
 | `GEMINI_API_KEY` | Yes | Gemini key for answers, planning, embeddings and voice. Without it the app runs in offline mode (no AI replies, no voice). |
 | `ADMIN_PASSWORD` | **Yes in production** | Instructor portal password. While the default `admin123` is in use, the studio only opens from the server itself. |
 | `ADMIN_TOKEN` | **Yes in production** | Secret bearer token issued after instructor login. Use a long random string: `openssl rand -hex 32`. |

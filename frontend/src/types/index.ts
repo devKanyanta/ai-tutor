@@ -84,6 +84,8 @@ export interface FeedbackRow {
 
 /** Free-trial limits, what this student has used so far, and the notice about the full release. */
 export interface TrialStatus {
+  /** This account is exempt from the trial limits (TRIAL_EXEMPT_EMAILS). */
+  unlimited?: boolean;
   limits: { max_tutors: number; max_upload_mb: number; daily_turns: number; daily_voice_minutes: number };
   usage: { tutors: number; turns: number; voice_seconds: number };
   remaining: { tutors: number; turns: number; voice_seconds: number };

@@ -132,3 +132,31 @@ def test_voice_is_refused_when_the_allowance_is_used(monkeypatch):
                 assert message["type"] == "error" and "tomorrow" in message["message"]
         finally:
             client.delete(f"/api/trial/tutors/{tutor_id}")
+
+
+def test_exempt_accounts_have_no_trial_limits(monkeypatch):
+    for name, value in {"TRIAL_MAX_TUTORS": 1, "TRIAL_DAILY_TURNS": 0, "TRIAL_DAILY_VOICE_MINUTES": 0}.items():
+        monkeypatch.setattr(settings, name, value)
+    monkeypatch.setattr(tutor_engine, "client", object())  # voice gets past the limit and then has no Gemini to talk to
+    with TestClient(app) as client:
+        token, user = sign_up(client)
+        made = []
+        try:
+            assert client.get("/api/trial/status").json()["unlimited"] is False
+            monkeypatch.setattr(settings, "TRIAL_EXEMPT_EMAILS", f"someone@example.com, {user['email'].upper()} ")
+            assert client.get("/api/trial/status").json()["unlimited"] is True
+            for name in ("First", "Second"):
+                res = create(client, name)
+                assert res.status_code == 201, res.text
+                made.append(res.json()["id"])
+            sid = client.post("/api/chat/session/new", json={"tutor_id": made[0]}).json()["session_id"]
+            assert client.post("/api/chat/open", json={"session_id": sid}).status_code == 200
+            with client.websocket_connect(f"/api/chat/voice/{sid}?token={token}") as ws:
+                assert "tomorrow" not in ws.receive_json()["message"]
+
+            # Everyone else keeps the limits.
+            sign_up(client, "Someone else")
+            assert client.get("/api/trial/status").json()["remaining"] == {"tutors": 1, "turns": 0, "voice_seconds": 0}
+        finally:
+            for tutor_id in made:
+                client.delete(f"/api/admin/tutors/{tutor_id}", headers={"Authorization": f"Bearer {settings.ADMIN_TOKEN}"})
