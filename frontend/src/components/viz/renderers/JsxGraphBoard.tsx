@@ -145,7 +145,10 @@ const JsxGraphBoard: React.FC<RendererProps> = ({ spec, stepIndex, expanded }) =
                 const compiled = compileExpression(el.expression ?? '');
                 if (!compiled) break;
                 const fn = (x: number) => compiled({ x, ...sliderValues() });
-                obj = board.create('functiongraph', [fn, xmin, xmax], { strokeWidth: 2.5, ...colors });
+                // Same as JSXGraph's 'functiongraph', which gives x as text and compiles it with eval; the site forbids eval.
+                obj = board.create('curve', [(x: number) => x, fn, xmin, xmax], {
+                  curveType: 'functiongraph', strokeWidth: 2.5, strokeColor: colors.strokeColor, fillColor: 'none',
+                });
                 break;
               }
               case 'slider': {

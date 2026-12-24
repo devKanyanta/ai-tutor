@@ -28,7 +28,7 @@ export const WordsPanel: React.FC<WordsPanelProps> = ({ content, plain, drawingA
   }, [active, plain, content]);
 
   return (
-    <div ref={box} className="board-scroll h-full overflow-y-auto px-7 py-3 sm:px-12" aria-live="polite" tabIndex={0} role="region" aria-label="What the tutor is saying">
+    <div ref={box} className="board-scroll h-full overflow-y-auto px-7 pb-5 pt-3 [mask-image:linear-gradient(to_bottom,black_calc(100%-1.25rem),transparent)] sm:px-12" aria-live="polite" tabIndex={0} role="region" aria-label="What the tutor is saying">
       <div className="mx-auto max-w-4xl space-y-2.5 text-[1rem] leading-relaxed sm:text-[1.08rem]">
         {segments.map((s, i) => (
           <div key={s.start} className={`transition-opacity duration-300 ${active >= 0 && i !== active ? 'opacity-55' : ''}`}>

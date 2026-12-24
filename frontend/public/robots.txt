@@ -1,0 +1,6 @@
+User-agent: *
+Disallow: /api/
+Disallow: /studio
+Disallow: /account
+Disallow: /notes
+Disallow: /reset

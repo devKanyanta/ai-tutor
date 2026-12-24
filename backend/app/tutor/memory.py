@@ -64,8 +64,9 @@ class ConversationMemory:
 
         with get_db() as db:
             db.execute(
-                "INSERT INTO messages (id, session_id, role, content, sources, visuals, board) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (msg_id, session_id, role, clean_content, sources_json, visuals_json, board_json)
+                "INSERT INTO messages (id, session_id, role, content, sources, visuals, board, lesson_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT course_lesson_id FROM sessions WHERE id = ?))",
+                (msg_id, session_id, role, clean_content, sources_json, visuals_json, board_json, session_id)
             )
             db.execute(
                 "UPDATE sessions SET last_active = CURRENT_TIMESTAMP WHERE id = ?",
@@ -81,8 +82,8 @@ class ConversationMemory:
             db.commit()
         return msg_id
 
-    def get_recent_messages(self, session_id: str) -> List[Dict[str, Any]]:
-        """Retrieve recent conversation history for prompt context injection."""
+    def get_recent_messages(self, session_id: str, limit: Optional[int] = None) -> List[Dict[str, Any]]:
+        """The latest messages, oldest first. Defaults to what fits in a prompt; the student's own history asks for more."""
         with get_db() as db:
             rows = db.execute(
                 """
@@ -92,7 +93,7 @@ class ConversationMemory:
                 ORDER BY seq DESC 
                 LIMIT ?
                 """,
-                (session_id, self.max_history_turns * 2)
+                (session_id, limit or self.max_history_turns * 2)
             ).fetchall()
 
         messages = []
@@ -196,9 +197,13 @@ class ConversationMemory:
                 db.commit()
 
     def clear_session(self, session_id: str):
-        """Reset conversation history for the session (REQ-UI-04)."""
+        """Restart the current lesson (REQ-UI-04). Earlier lessons keep their messages, which the study notes use."""
         with get_db() as db:
-            db.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+            db.execute(
+                "DELETE FROM messages WHERE session_id = ? AND (lesson_id IS NULL OR lesson_id = "
+                "(SELECT course_lesson_id FROM sessions WHERE id = ?))",
+                (session_id, session_id),
+            )
             db.execute(
                 "UPDATE sessions SET current_topic = NULL, lesson_stage = 'INIT', understanding_score = 0, lesson_plan = NULL, lesson_beat = -1, lesson_holds = 0, lesson_marker = -1, lesson_gate = 0, lesson_paused = 0, course_lesson_id = NULL, last_active = CURRENT_TIMESTAMP WHERE id = ?",
                 (session_id,)

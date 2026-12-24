@@ -22,6 +22,8 @@ export interface Message {
   cues?: (AudioCue | null)[];
   /** Arrived during this visit rather than from history, so the board animates it. */
   live?: boolean;
+  /** The tutor's first words of a lesson that was just opened. */
+  opening?: boolean;
   created_at?: string;
   feedback?: 1 | -1 | null;
   /** Spoken transcript: render as plain text, not markdown/math. */
@@ -44,6 +46,40 @@ export interface Tutor {
   /** Created by this student during the free trial (they can delete it), not by an instructor. */
   owned: boolean;
   created_at: string;
+}
+
+/** Study notes for one lesson: only what has been taught so far. */
+export interface LessonNotes extends CourseLesson {
+  completed_at: string | null;
+  topic: string;
+  objective: string;
+  points: string[];
+  practice: string[];
+  takeaways: string[];
+  /** The tutor's boards from this lesson, without the words. */
+  messages: Message[];
+}
+
+/** One student, as the operator sees them. */
+export interface StudentRow {
+  id: string;
+  name: string;
+  email: string;
+  created_at: string;
+  last_active: string | null;
+  tutors: number;
+  lessons_completed: number;
+  replies: number;
+  voice_minutes: number;
+}
+
+export interface FeedbackRow {
+  id: string;
+  rating: 1 | -1;
+  comment: string;
+  created_at: string;
+  tutor: string;
+  excerpt: string;
 }
 
 /** Free-trial limits, what this student has used so far, and the notice about the full release. */
@@ -136,6 +172,8 @@ export interface CourseState {
 export interface LessonState {
   /** Set while the student is on a break or has ended the lesson; the lesson picks up where it stopped. */
   paused?: '' | 'break' | 'ended';
+  /** A lesson was planned but its first words never arrived (the connection dropped), so it has yet to be opened. */
+  unopened?: boolean;
   /** The student's position in the tutor's course; null when the tutor has no lessons. */
   course?: CourseState | null;
   lesson_stage: string;   // INIT | WARMUP | LEARN | PRACTICE | RECAP | DONE

@@ -38,7 +38,7 @@ export const Contact: React.FC = () => {
               href={whatsappLink("Hi, I'd like to ask about Socratic.")}
               target="_blank"
               rel="noreferrer"
-              className="btn btn-primary anim-fade-up mt-8 !px-6 !py-3.5 text-base"
+              className="btn btn-primary anim-fade-up mt-8 px-6 py-3.5 text-base"
             >
               <MessageCircle className="h-5 w-5" /> Chat on WhatsApp
             </a>
@@ -81,7 +81,7 @@ export const Contact: React.FC = () => {
             <label className="mt-5 block text-sm font-medium text-ink-800" htmlFor="c-message">Message</label>
             <textarea id="c-message" value={message} onChange={(e) => setMessage(e.target.value)} rows={5} required className="mt-1.5 w-full resize-y rounded-lg border border-ink-300 bg-white px-3.5 py-2.5 text-sm focus:border-board-500" />
 
-            <button type="submit" className="btn btn-primary mt-6 w-full !py-3">Send on WhatsApp <ArrowRight className="h-4 w-4" /></button>
+            <button type="submit" className="btn btn-primary mt-6 w-full py-3">Send on WhatsApp <ArrowRight className="h-4 w-4" /></button>
             <p className="mt-3 text-center text-xs text-ink-500">Prefer email? <a className="underline" href={`mailto:${CONTACT.email}?subject=${encodeURIComponent('Socratic: ' + topic)}&body=${encodeURIComponent(message)}`}>Send it by email instead</a>.</p>
           </form>
         </div>
@@ -91,3 +91,5 @@ export const Contact: React.FC = () => {
     </div>
   );
 };
+
+export default Contact;

@@ -72,13 +72,20 @@ function useWritingSizes(entries: Entry[]) {
   return { sizes, measurer };
 }
 
-export const Board: React.FC<BoardProps> = ({ entries, playback, figureSpec, focusTurn, turnCount, controls }) => {
+/** The entries laid out on pages, using the real size of each line. Render `measurer` somewhere in the component. */
+// eslint-disable-next-line react-refresh/only-export-components
+export function useMeasuredPages(entries: Entry[]) {
   const { sizes, measurer } = useWritingSizes(entries);
   const measured = useCallback((index: number): Measured => {
     const { item } = entries[index];
     return (item.op === 'write' || item.op === 'math' ? sizes.get(sizeKey(item)) : undefined) ?? FALLBACK;
   }, [entries, sizes]);
   const model = useMemo(() => buildPages(entries, measured), [entries, measured]);
+  return { model, measured, measurer };
+}
+
+export const Board: React.FC<BoardProps> = ({ entries, playback, figureSpec, focusTurn, turnCount, controls }) => {
+  const { model, measured, measurer } = useMeasuredPages(entries);
 
   // Where the tutor is: the page of the newest thing on the board.
   const livePage = useMemo(() => {
@@ -220,13 +227,16 @@ interface PageCanvasProps {
   tall: boolean;
   measured: (index: number) => Measured;
   visible: (index: number) => boolean;
-  msOf: (index: number) => number | undefined;
-  drawingIndex: number;
-  stage: React.RefObject<HTMLDivElement | null>;
+  /** Live lessons only: what is being drawn right now, for how long, and the element that scrolls to follow it. */
+  msOf?: (index: number) => number | undefined;
+  drawingIndex?: number;
+  stage?: React.RefObject<HTMLDivElement | null>;
 }
 
+const NOT_DRAWING = () => undefined;
+
 /** One page: a writing layer and a sketch layer, each in its own coordinates, scaled together. */
-const PageCanvas: React.FC<PageCanvasProps> = ({ model, page: pageIndex, space, tall, measured, visible, msOf, drawingIndex, stage }) => {
+export const PageCanvas: React.FC<PageCanvasProps> = ({ model, page: pageIndex, space, tall, measured, visible, msOf = NOT_DRAWING, drawingIndex = -1, stage }) => {
   const page = model.pages[pageIndex];
   const drawings = useMemo(() => new Map<number, Drawing>(composeSketch(page.sketch).map((d) => [d.index, d])), [page.sketch]);
   const hasSketch = page.sketch.some(({ index }) => visible(index));
@@ -250,7 +260,7 @@ const PageCanvas: React.FC<PageCanvasProps> = ({ model, page: pageIndex, space, 
 
   // On a scrolling page, keep what is being drawn in view.
   useEffect(() => {
-    const el = stage.current;
+    const el = stage?.current;
     if (!tall || !el || drawingIndex < 0) return;
     const written = page.writing.find((w) => w.index === drawingIndex) ?? page.writing.find((w) => page.marks.some((m) => m.index === drawingIndex && m.target === w.index));
     const top = written ? (writingAt.y + place(written).y) * scale : 0;

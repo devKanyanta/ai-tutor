@@ -287,6 +287,8 @@ export function composeMark(item: MarkItem, target: Box, bold = false): Stroke[]
       return [...strokesOf(generator.curve([tail, [tip[0] + 45, tip[1] - 30], tip], opts), color, 5), ...arrowHead([tip[0] + 45, tip[1] - 16], tip, item.id, color)];
     }
     default:
+      // A ring around something tall, such as a graph, would run off the page: frame it instead.
+      if (h > 300) return strokesOf(generator.rectangle(x - 8, y - 6, w + 16, h + 12, opts), color, 5);
       return strokesOf(generator.ellipse(x + w / 2, y + h / 2, w * 1.12 + 44, h * 1.25 + 26, opts), color, 5);
   }
 }

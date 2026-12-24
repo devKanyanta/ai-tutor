@@ -1,20 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeftRight, Coffee, Mic, MicOff, Play, RotateCcw, Square, Send, WifiOff, AlertCircle, Loader2 } from 'lucide-react';
+import { Coffee, Mic, MicOff, Send, AlertCircle, Loader2 } from 'lucide-react';
 import { Logo } from '../Logo';
-import { Link } from '../../router';
+import { Link, useTitle } from '../../router';
 import { LessonProgress } from './LessonProgress';
 import { SlideDeck } from './SlideDeck';
 import { VoiceOrb } from './VoiceOrb';
 import { useVoiceLesson, type VoiceLessonEvent, type Pace } from './useVoiceLesson';
 import { api, studentFetch } from '../../services/api';
 import { CourseProgress } from './CourseProgress';
-import { UserMenu } from '../auth/UserMenu';
+import { LessonMenu } from './LessonMenu';
+import { LessonNotice } from './LessonNotice';
+import { useConfirm } from '../ui/Dialog';
 import { joinTurnContent, validateSpec } from '../viz/validate';
 import { validateBoard, validateBoardItem } from '../board/validate';
-import type { LessonState, Message, Tutor } from '../../types';
+import type { CourseLesson, LessonState, Message, Tutor } from '../../types';
 
+const BREAK = 'Let’s take a break';
 /** The tutor opens the lesson itself, so there are no topic suggestions to offer. */
 const NO_STARTERS: { title: string; text: string }[] = [];
+
+/** A lesson being opened, or any reply that begins with a clean board page: a new explanation, not more of the last one. */
+const startsAnew = (m: Message) => !!m.opening || m.board?.[0]?.op === 'page';
 
 /**
  * One board "explanation" = everything the tutor said between two student turns.
@@ -26,7 +32,7 @@ const toTutorTurns = (list: Message[]): Message[] => {
   for (const m of list) {
     if (m.role === 'assistant' && (m.content || m.board?.length)) {
       const prev = turns[turns.length - 1];
-      if (previousRole === 'assistant' && prev) {
+      if (previousRole === 'assistant' && prev && !startsAnew(m)) {
         const plain = !!prev.plain && !!m.plain;
         // joinTurnContent re-numbers [[viz:N]] markers so they keep pointing at the right spec.
         const joined = joinTurnContent(prev, m, plain ? ' ' : '\n\n');
@@ -56,7 +62,7 @@ const mergeConsecutive = (list: Message[]): Message[] => {
   const out: Message[] = [];
   for (const m of list) {
     const prev = out[out.length - 1];
-    if (prev && prev.role === m.role) {
+    if (prev && prev.role === m.role && !startsAnew(m)) {
       const hasViz = (prev.visuals?.length ?? 0) > 0 || (m.visuals?.length ?? 0) > 0;
       const joined = joinTurnContent(prev, m, hasViz ? '\n\n' : ' ');
       out[out.length - 1] = { ...prev, id: m.id, content: joined.content.trimEnd(), visuals: joined.visuals, board: joined.board, cues: joined.cues, sources: m.sources?.length ? m.sources : prev.sources };
@@ -85,7 +91,13 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
     try { const v = localStorage.getItem('ai_tutor_pace'); return v === 'normal' || v === 'slow' ? v : 'relaxed'; } catch { return 'relaxed'; }
   });
   const [speaker, setSpeaker] = useState<'none' | 'you' | 'tutor'>('none');
+  /** Today's allowance is used up: the server's explanation. */
+  const [limit, setLimit] = useState('');
+  /** The last reply failed. Trying again sends the same request; the lesson has not moved on. */
+  const [failure, setFailure] = useState<{ message: string; path: string; body: unknown; assistantId: string } | null>(null);
+  const [confirm, confirmDialog] = useConfirm();
   const voiceSourcesRef = useRef<Message['sources']>([]);
+  useTitle(tutor ? tutor.subject || tutor.name : undefined);
   const lastVoiceRole = useRef<'user' | 'assistant' | null>(null);
 
   const refreshLesson = useCallback(async (id: string) => {
@@ -93,9 +105,21 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
     try { setLesson(await api.getSessionState(id)); } catch { /* progress is optional */ }
   }, []);
 
+  /** A reply that broke off is not saved on the server. Whatever the student does next, it must not stay on the board. */
+  const abandoned = useRef('');
+  const dropAbandoned = useCallback(() => {
+    const id = abandoned.current;
+    abandoned.current = '';
+    if (id) setMessages((prev) => prev.filter((m) => m.id !== id));
+  }, []);
+
   /** Stream one tutor reply from an SSE endpoint into the assistant message `assistantId`. */
   const streamReply = useCallback(async (path: string, body: unknown, assistantId: string) => {
     const patch = (fn: (m: Message) => Message) => setMessages((prev) => prev.map((m) => (m.id === assistantId ? fn(m) : m)));
+    const discard = () => setMessages((prev) => prev.filter((m) => m.id !== assistantId || m.content || m.board?.length));
+    const fail = (message: string) => { abandoned.current = assistantId; setFailure({ message, path, body, assistantId }); discard(); };
+    let finished = false;
+    setFailure(null);
     try {
       const response = await studentFetch(path, {
         method: 'POST',
@@ -104,7 +128,8 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
       });
       if (response.status === 429) {  // free-trial allowance used up: show the server's explanation instead of a generic error
         const info = await response.json().catch(() => null);
-        patch((m) => ({ ...m, content: typeof info?.detail === 'string' ? info.detail : 'You have used today\u2019s free trial allowance. Please come back tomorrow.' }));
+        setLimit(typeof info?.detail === 'string' ? info.detail : 'You have used today\u2019s free trial allowance. Please come back tomorrow.');
+        discard();
         return;
       }
       if (!response.ok || !response.body) throw new Error('Stream request failed');
@@ -138,36 +163,58 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
               const item = validateBoardItem(event.item);
               if (item) patch((m) => ({ ...m, board: [...(m.board ?? []), item] }));
             }
-            else if (event.type === 'error') patch((m) => ({ ...m, content: accumulated || 'Sorry, something went wrong while answering. Please try again.' }));
-            else if (event.type === 'done') patch((m) => ({ ...m, id: event.message_id || m.id }));
+            else if (event.type === 'error') { finished = true; fail(event.message || 'Your tutor couldn’t answer just now.'); }
+            else if (event.type === 'done') { finished = true; patch((m) => ({ ...m, id: event.message_id || m.id })); }
           } catch (err) {
             console.error('SSE parse error:', err);
           }
         }
       }
-      if (!accumulated) setMessages((prev) => prev.filter((m) => m.id !== assistantId || m.content || m.board?.length));
+      if (!finished) fail('The connection dropped before your tutor finished.');
+      else if (!accumulated) discard();
     } catch (err) {
       console.error('Chat error:', err);
-      patch((m) => ({ ...m, content: 'We could not reach your tutor. Please check your connection and try again.' }));
+      fail('We couldn’t reach your tutor. Check your connection and try again.');
     }
   }, []);
 
-  /** The tutor speaks first: it starts (or resumes) the student's next lesson without asking for a topic. */
-  const openLesson = useCallback(async (id: string) => {
-    const assistantId = `a-open-${Date.now()}`;
+  /** Ask for one tutor reply and add it to the lesson as it arrives. */
+  const requestReply = useCallback(async (id: string, path: string, body: unknown, assistantId: string) => {
+    dropAbandoned();
     lastVoiceRole.current = null;
-    setMessages([{ id: assistantId, role: 'assistant', content: '', sources: [], created_at: new Date().toISOString(), live: true }]);
+    setMessages((prev) => [
+      ...prev.filter((m) => m.id !== assistantId),   // a half-finished reply is replaced when trying again
+      { id: assistantId, role: 'assistant', content: '', sources: [], created_at: new Date().toISOString(), live: true, opening: path === '/chat/open' },
+    ]);
     setIsLoading(true);
     try {
-      await streamReply('/chat/open', { session_id: id }, assistantId);
+      await streamReply(path, body, assistantId);
     } finally {
       setIsLoading(false);
       setStatusMessage('');
       void refreshLesson(id);
     }
-  }, [streamReply, refreshLesson]);
+  }, [streamReply, refreshLesson, dropAbandoned]);
+
+  /**
+   * The tutor speaks first: it starts (or resumes) the student's next lesson without asking for a topic, or
+   * starts the lesson they picked. `restart` is for a lesson that was just cleared.
+   */
+  const openLesson = useCallback(
+    (id: string, options: { lesson_id?: string; restart?: boolean } = {}) =>
+      requestReply(id, '/chat/open', { session_id: id, ...options }, `a-open-${Date.now()}`),
+    [requestReply],
+  );
+
+  const loadHistory = useCallback(async (id: string) => {
+    const history = await api.getSessionHistory(id);
+    const list = mergeConsecutive((history.messages ?? []).map((m: Message) => ({ ...m, board: validateBoard(m.board) })));
+    setMessages(list);
+    return list.length;
+  }, []);
 
   const initStarted = useRef(false);
+  const lastStage = useRef('INIT');
   const initSession = useCallback(async () => {
     setInitError(false);
     setBooting(true);
@@ -177,22 +224,27 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
       setTutor(found);
       const { session_id: id } = await api.createNewSession(tutorId);
       setSessionId(id);
-      const history = await api.getSessionHistory(id);
-      void refreshLesson(id);
-      if (history.messages?.length > 0) {
-        setMessages(mergeConsecutive(history.messages.map((m: Message) => ({ ...m, board: validateBoard(m.board) }))));
-        setBooting(false);
-      } else {
-        setBooting(false);
-        await openLesson(id);
+      const [count, state] = await Promise.all([loadHistory(id), api.getSessionState(id)]);
+      if (!state.unopened) lastStage.current = state.lesson_stage;   // carrying on is not news: no announcement
+      setLesson(state);
+      setBooting(false);
+      // A lesson picked elsewhere (study notes) arrives in the address. Use it once, so reloading doesn't start it again.
+      const address = new URL(window.location.href);
+      const picked = address.searchParams.get('lesson') ?? '';
+      if (picked) {
+        address.searchParams.delete('lesson');
+        window.history.replaceState({}, '', address.pathname + address.search);
       }
+      const underWay = picked === state.course?.current_id && !state.complete;
+      if (picked && !underWay) await openLesson(id, { lesson_id: picked });
+      else if (count === 0 || state.unopened) await openLesson(id);
     } catch (err) {
       console.error('Session init error:', err);
       setInitError(true);
     } finally {
       setBooting(false);
     }
-  }, [refreshLesson, openLesson, tutorId]);
+  }, [loadHistory, openLesson, tutorId]);
 
   useEffect(() => {
     if (initStarted.current) return;  // StrictMode runs effects twice; only open one session and one lesson
@@ -204,6 +256,7 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
     if (event.type === 'status') { setStatusMessage(event.message || ''); return; }
     if (event.type === 'lesson' && event.lesson) { setLesson(event.lesson); return; }
     if (event.type === 'assistant_text' || event.type === 'turn_complete') setStatusMessage('');
+    if (event.type === 'turn_complete') setLesson((prev) => (prev.unopened ? { ...prev, unopened: false } : prev));
     if (event.type === 'transcript' && event.content?.trim()) {
       const text = event.content.trim();
       const continuing = lastVoiceRole.current === 'user';
@@ -262,7 +315,7 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
     }
   };
 
-  const voice = useVoiceLesson({ sessionId, onEvent: handleVoiceEvent, onActiveChange: setIsVoiceActive });
+  const voice = useVoiceLesson({ sessionId, onEvent: handleVoiceEvent, onActiveChange: (active) => { if (active) { dropAbandoned(); setFailure(null); } setIsVoiceActive(active); } });
 
   useEffect(() => {
     voice.setPace(pace);
@@ -292,9 +345,9 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isVoiceActive]);
 
-  const handleFeedback = async (messageId: string, rating: 1 | -1) => {
+  const handleFeedback = async (messageId: string, rating: 1 | -1, comment?: string) => {
     try {
-      await api.submitFeedback(sessionId, messageId, rating);
+      await api.submitFeedback(sessionId, messageId, rating, comment);
       setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, feedback: rating } : m)));
     } catch (err) {
       console.error('Feedback error:', err);
@@ -303,7 +356,7 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
 
   const ask = async (override?: string) => {
     const text = (override ?? input).trim();
-    if (!text || !sessionId || isLoading) return;
+    if (!text || !sessionId || booting || isLoading) return;
     setInput('');
 
     // During a voice lesson, typed questions go through the same live session.
@@ -311,23 +364,11 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
     if (isVoiceActive) return;
 
     const stamp = Date.now();
-    const userId = `u-${stamp}`;
-    const assistantId = `a-${stamp}`;
-    lastVoiceRole.current = null;
-    setMessages((prev) => [
-      ...prev,
-      { id: userId, role: 'user', content: text, created_at: new Date().toISOString() },
-      { id: assistantId, role: 'assistant', content: '', sources: [], created_at: new Date().toISOString(), live: true },
-    ]);
-    setIsLoading(true);
-    try {
-      await streamReply('/chat/stream', { session_id: sessionId, message: text }, assistantId);
-    } finally {
-      setIsLoading(false);
-      setStatusMessage('');
-      void refreshLesson(sessionId);
-    }
+    setMessages((prev) => [...prev, { id: `u-${stamp}`, role: 'user', content: text, created_at: new Date().toISOString() }]);
+    await requestReply(sessionId, '/chat/stream', { session_id: sessionId, message: text }, `a-${stamp}`);
   };
+
+  const retry = () => { if (failure && !isLoading) void requestReply(sessionId, failure.path, failure.body, failure.assistantId); };
 
   const startNewTopic = async () => {
     if (!sessionId || isLoading) return;
@@ -340,7 +381,6 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
   };
 
   // Announce phase changes on the board for a few seconds.
-  const lastStage = useRef('INIT');
   useEffect(() => {
     const stage = lesson.lesson_stage;
     if (stage === lastStage.current) return;
@@ -362,16 +402,32 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
 
   const restartLesson = async () => {
     if (!sessionId || isVoiceActive || isLoading) return;
-    if (messages.length > 0 && !window.confirm('Restart this lesson from the beginning? Lessons you have already completed stay saved.')) return;
+    const current = lesson.course?.current_id;
+    if (!await confirm({ title: 'Restart this lesson?', body: 'It starts again from the beginning. Lessons you have already completed stay completed.', action: 'Restart lesson' })) return;
     try {
       await api.clearSession(sessionId);
-      setMessages([]);
-      setLesson({ lesson_stage: 'INIT', current_topic: '', student_turns: 0 });
       lastStage.current = 'INIT';
-      await openLesson(sessionId);
+      await loadHistory(sessionId);
+      await openLesson(sessionId, current ? { lesson_id: current } : { restart: true });
     } catch (err) {
       console.error('Restart lesson error:', err);
+      setInitError(true);
     }
+  };
+
+  const pickLesson = async (picked: CourseLesson) => {
+    if (!sessionId || isVoiceActive || isLoading) return;
+    const current = lesson.course?.lessons.find((l) => l.id === lesson.course?.current_id);
+    if (current && current.id !== picked.id && current.status !== 'completed' && (current.percent ?? 0) > 0) {
+      const ok = await confirm({
+        title: `Switch to lesson ${picked.position}?`,
+        body: `You’re ${current.percent}% through “${current.title}”. If you leave it now, it starts from the beginning when you come back.`,
+        action: 'Switch lesson',
+      });
+      if (!ok) return;
+    }
+    lastStage.current = 'INIT';
+    await openLesson(sessionId, { lesson_id: picked.id });
   };
 
   const revealed = useMemo(() => {
@@ -394,6 +450,8 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
       : voice.status === 'listening' ? (speaker === 'tutor' ? 'Tutor is speaking' : speaker === 'you' ? 'Listening to you' : 'Listening — go ahead')
         : 'Voice lesson is off';
 
+  const canPause = !!sessionId && !isLoading && !lesson.paused && !lesson.complete && lesson.lesson_stage !== 'INIT';
+
   const latestStudent = studentTurns[studentTurns.length - 1];
   const earlier = studentTurns.slice(0, -1).reverse();
 
@@ -411,57 +469,38 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
     <div className="flex h-dvh flex-col bg-paper">
       {/* Top bar */}
       <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-ink-200 bg-surface px-4 sm:px-6">
-        <div className="flex min-w-0 items-center gap-6">
-          <Logo />
-          <Link to="/learn" className="flex min-w-0 items-center gap-1.5 text-sm text-ink-600 hover:text-ink-900" title="Choose a different tutor">
-            <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate font-medium">{tutor?.name ?? 'Tutors'}</span>
-          </Link>
-          <CourseProgress course={lesson.course} />
+        <div className="flex min-w-0 items-center gap-3 lg:gap-5">
+          <Logo compact />
+          <p className="hidden max-w-[14rem] truncate text-sm font-semibold text-ink-900 xl:block" title={tutor?.subject}>{tutor?.subject || tutor?.name}</p>
+          <CourseProgress course={lesson.course} onPick={(l) => void pickLesson(l)} locked={isVoiceActive ? 'End the voice lesson to switch.' : isLoading ? 'Wait for your tutor to finish to switch.' : undefined} />
           <div className="hidden md:block">
             <LessonProgress lesson={lesson} busy={isLoading || isVoiceActive} onNewTopic={() => void startNewTopic()} />
           </div>
         </div>
-        <div className="flex items-center gap-2">
-          <button onClick={() => void ask('Let’s take a break')} disabled={!sessionId || isLoading || !!lesson.paused || lesson.lesson_stage === 'INIT'} className="btn btn-ghost !px-3 !py-2 text-xs" title="Pause the lesson; say “I’m back” when you want to continue">
-            <Coffee className="h-3.5 w-3.5" /> <span className="hidden sm:inline">Take a break</span>
+        <div className="flex shrink-0 items-center gap-2">
+          <button onClick={() => void ask(BREAK)} disabled={!canPause} className="btn btn-ghost hidden px-3 py-2 text-xs lg:inline-flex" title="Pause the lesson; say “I’m back” when you want to continue">
+            <Coffee className="h-3.5 w-3.5" /> Take a break
           </button>
-          <button onClick={() => void ask('I want to end the lesson')} disabled={!sessionId || isLoading || lesson.paused === 'ended' || lesson.lesson_stage === 'INIT'} className="btn btn-ghost !px-3 !py-2 text-xs" title="Stop for now; your place is saved">
-            <Square className="h-3.5 w-3.5" /> <span className="hidden sm:inline">End lesson</span>
-          </button>
-          <button onClick={restartLesson} disabled={isVoiceActive || isLoading} className="btn btn-ghost !px-3 !py-2 text-xs" title="Restart the current lesson">
-            <RotateCcw className="h-3.5 w-3.5" /> <span className="hidden sm:inline">Restart lesson</span>
-          </button>
-          <UserMenu />
+          <LessonMenu
+            tutorId={tutorId} canPause={canPause} canRestart={!!sessionId && !isVoiceActive && !isLoading}
+            onBreak={() => void ask(BREAK)} onEnd={() => void ask('I want to end the lesson')} onRestart={() => void restartLesson()}
+          />
         </div>
       </header>
       <div className="border-b border-ink-200 bg-surface px-4 py-1.5 md:hidden"><LessonProgress lesson={lesson} busy={isLoading || isVoiceActive} onNewTopic={() => void startNewTopic()} /></div>
 
-      {lesson.paused && (
-        <div role="status" className="flex items-center justify-between gap-3 border-b border-board-200 bg-board-50 px-4 py-2 text-sm text-board-800">
-          <span>
-            {lesson.paused === 'break'
-              ? 'You’re on a break. Say “I’m back” or press Resume whenever you’re ready.'
-              : 'Lesson ended for now. Your place is saved; you can pick up exactly here any time.'}
-          </span>
-          <button onClick={() => void ask('I’m back, let’s continue')} disabled={isLoading} className="btn btn-primary !py-1.5 text-xs">
-            <Play className="h-3.5 w-3.5" /> Resume lesson
-          </button>
-        </div>
-      )}
-
-      {initError && (
-        <div role="alert" className="flex items-center justify-between gap-3 border-b border-mark-400/50 bg-mark-300/30 px-4 py-2 text-sm text-ink-800">
-          <span className="flex items-center gap-2"><WifiOff className="h-4 w-4" /> We can’t reach your tutor right now.</span>
-          <button onClick={() => void initSession()} className="btn btn-ghost !py-1.5 text-xs">Try again</button>
-        </div>
-      )}
+      <LessonNotice
+        tutorId={tutorId} lesson={lesson} busy={streaming} unreachable={initError} limit={limit} failure={failure?.message ?? ''}
+        onReconnect={() => void initSession()} onRetry={retry} onAsk={(t) => void ask(t)}
+        onNext={(l) => void (isVoiceActive ? ask('Yes, let’s start the next lesson') : pickLesson(l))}
+      />
+      {confirmDialog}
 
       <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,1fr)_24rem] lg:grid-rows-1">
         {/* Board (tutor) */}
         <div className="relative min-h-0">
           {banner && (
-            <div key={banner} role="status" className="anim-rise pointer-events-none absolute left-1/2 top-6 z-20 -translate-x-1/2 rounded-full border border-white/20 bg-board-950/90 px-4 py-1.5 text-xs font-medium text-mark-300 shadow-lg sm:top-9">
+            <div key={banner} role="status" className="anim-rise pointer-events-none absolute left-1/2 top-6 z-20 max-w-[calc(100%-3rem)] -translate-x-1/2 truncate rounded-full border border-white/20 bg-board-950/90 px-4 py-1.5 text-xs font-medium text-mark-300 shadow-lg sm:top-9">
               {banner}
             </div>
           )}
@@ -475,10 +514,10 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
               speaking={isVoiceActive && progress < 1}
               cueState={voice.getCueState}
               starters={NO_STARTERS}
-              checkpoint={lesson.awaiting_confirmation || undefined}
-              disabled={!sessionId || (isVoiceActive && voice.status !== 'listening')}
+              checkpoint={(!lesson.unopened && lesson.awaiting_confirmation) || undefined}
+              disabled={!sessionId || booting || !!limit || (isVoiceActive && voice.status !== 'listening')}
               onAsk={(t) => void ask(t)}
-              onFeedback={handleFeedback}
+              onFeedback={(id, rating, comment) => void handleFeedback(id, rating, comment)}
             />
           )}
         </div>
@@ -491,16 +530,16 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
               <p className="text-sm font-semibold text-ink-900" role="status" aria-live="polite">{statusLine}</p>
               <div className="mt-2 short:mt-1 short:flex short:gap-2 lg:mt-3">
                 {voice.status === 'listening' && speaker === 'tutor' && (
-                  <button onClick={voice.interrupt} className="btn btn-ghost mb-2 !px-4 !py-2 text-sm short:mb-0 short:!px-3 short:!py-1 lg:w-full" title="Stop the tutor and speak">
+                  <button onClick={voice.interrupt} className="btn btn-ghost mb-2 px-4 py-2 text-sm short:mb-0 short:px-3 short:py-1 lg:w-full" title="Stop the tutor and speak">
                     Interrupt
                   </button>
                 )}
                 {voice.status === 'listening' || voice.status === 'connecting' ? (
-                  <button onClick={voice.stop} disabled={voice.status === 'connecting'} className="btn btn-danger !px-4 !py-2 text-sm short:!px-3 short:!py-1 lg:w-full">
+                  <button onClick={voice.stop} disabled={voice.status === 'connecting'} className="btn btn-danger px-4 py-2 text-sm short:px-3 short:py-1 lg:w-full">
                     {voice.status === 'connecting' ? <Loader2 className="h-4 w-4 animate-spin" /> : <MicOff className="h-4 w-4" />} End voice lesson
                   </button>
                 ) : (
-                  <button onClick={voice.start} disabled={!sessionId} className="btn btn-primary !px-4 !py-2 text-sm short:!px-3 short:!py-1 lg:w-full">
+                  <button onClick={voice.start} disabled={!sessionId || booting || isLoading || !!limit} className="btn btn-primary px-4 py-2 text-sm short:px-3 short:py-1 lg:w-full">
                     <Mic className="h-4 w-4" /> Start voice lesson
                   </button>
                 )}
@@ -554,11 +593,12 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               maxLength={4000}
+              disabled={!!limit}
               aria-label="Type a question"
-              placeholder={isVoiceActive ? 'Or type to your tutor…' : 'Or type a question…'}
+              placeholder={limit ? 'Your allowance starts again at midnight UTC' : isVoiceActive ? 'Or type to your tutor…' : 'Or type a question…'}
               className="min-w-0 flex-1 rounded-lg border border-ink-300 bg-white px-3 py-2.5 text-sm placeholder-ink-400 focus:border-board-500 focus:outline-none focus:ring-2 focus:ring-board-500/20"
             />
-            <button type="submit" disabled={!input.trim() || isLoading} className="btn btn-primary !px-3 !py-2.5" aria-label="Send">
+            <button type="submit" disabled={!input.trim() || booting || isLoading} className="btn btn-primary px-3 py-2.5" aria-label="Send">
               {isLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
             </button>
           </form>
@@ -567,3 +607,5 @@ export const LessonPage: React.FC<{ tutorId: string }> = ({ tutorId }) => {
     </div>
   );
 };
+
+export default LessonPage;

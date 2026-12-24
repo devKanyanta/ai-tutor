@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Check, ListChecks, RefreshCw } from 'lucide-react';
 import type { LessonPhase, LessonState } from '../../types';
+import { useDismiss } from '../ui/useDismiss';
 
 const DEFAULT_PHASES: LessonPhase[] = (['WARMUP', 'LEARN', 'PRACTICE', 'RECAP'] as const).map((id, i) => ({
   id, label: ['Warm-up', 'Learn', 'Practice', 'Recap'][i], status: 'upcoming', step: 0, steps: 0, items: [],
@@ -18,14 +19,8 @@ export const LessonProgress: React.FC<Props> = ({ lesson, busy, onNewTopic }) =>
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
-    const onClick = (e: MouseEvent) => { if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false); };
-    window.addEventListener('keydown', onKey);
-    window.addEventListener('mousedown', onClick);
-    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('mousedown', onClick); };
-  }, [open]);
+  const close = useCallback(() => setOpen(false), []);
+  useDismiss(open, close, wrapRef);
 
   const current = phases.find((p) => p.status === 'current');
 
@@ -46,7 +41,7 @@ export const LessonProgress: React.FC<Props> = ({ lesson, busy, onNewTopic }) =>
         ))}
       </ol>
 
-      {lesson.awaiting_confirmation && (
+      {lesson.awaiting_confirmation && !lesson.unopened && (
         <span className="anim-fade-in shrink-0 whitespace-nowrap rounded bg-mark-300 px-2 py-1 text-xs font-semibold text-board-950">
           Ready for {lesson.awaiting_confirmation}?
         </span>
@@ -91,7 +86,7 @@ export const LessonProgress: React.FC<Props> = ({ lesson, busy, onNewTopic }) =>
                   </li>
                 ))}
               </ol>
-              <button onClick={() => { setOpen(false); onNewTopic(); }} disabled={busy} className="btn btn-ghost mt-5 w-full !py-2 text-xs">
+              <button onClick={() => { setOpen(false); onNewTopic(); }} disabled={busy} className="btn btn-ghost mt-5 w-full py-2 text-xs">
                 <RefreshCw className="h-3.5 w-3.5" /> Start a new topic
               </button>
             </>

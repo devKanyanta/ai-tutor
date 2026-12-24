@@ -6,8 +6,12 @@ from fastapi.testclient import TestClient
 
 from app.core.config import settings
 from app.main import app
+from app.tutor.engine import tutor_engine
 from app.tutor.memory import memory
+from fakes import offline  # noqa: F401
 from helpers import sign_up
+
+pytestmark = pytest.mark.usefixtures("offline")
 
 NOTES = "Igneous rocks form when magma cools and hardens. Sedimentary rocks form from layers of compressed sediment."
 
@@ -117,6 +121,7 @@ def test_daily_allowance_blocks_further_lessons(monkeypatch):
 
 def test_voice_is_refused_when_the_allowance_is_used(monkeypatch):
     monkeypatch.setattr(settings, "TRIAL_DAILY_VOICE_MINUTES", 0)
+    monkeypatch.setattr(tutor_engine, "client", object())  # refused before Gemini is ever called
     with TestClient(app) as client:
         token, _ = sign_up(client)
         tutor_id = create(client).json()["id"]

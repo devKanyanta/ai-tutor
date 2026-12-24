@@ -1,13 +1,16 @@
 import asyncio
-import os
-import shutil
+import csv
+import hmac
+import io
+import logging
 import uuid
 from pathlib import Path
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile, File, Form, status
 
+from app.core import auth, ratelimit
 from app.core.config import settings
-from app.core.security import verify_admin_token
+from app.core.security import require_own_credentials, verify_admin_token
 from app.db.database import get_db
 from app.db.models import (
     AdminLoginRequest,
@@ -21,22 +24,32 @@ from app.db.models import (
     TutorResponse,
 )
 from app.ingestion.pipeline import pipeline
-from app.tutor import course, manage
+from app.tutor import course, manage, visuals
 from pydantic import BaseModel, Field
 from app.rag.vector_store import vector_store
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+logger = logging.getLogger(__name__)
 
 def _safe_filename(name: str | None) -> str:
     """Strip any directory components so uploads can't escape UPLOAD_DIR."""
     cleaned = Path((name or "").replace("\\", "/")).name.strip()
-    return cleaned or "unknown"
+    stem, dot, ext = cleaned.rpartition(".")
+    return (f"{stem[:100]}{dot}{ext[:12]}" if dot else cleaned[:100]) or "unknown"
 
 @router.post("/login", response_model=AdminLoginResponse)
-async def admin_login(payload: AdminLoginRequest):
+async def admin_login(payload: AdminLoginRequest, request: Request):
     """Authenticate administrator account (SEC-02)."""
-    if payload.password == settings.ADMIN_PASSWORD:
+    require_own_credentials(request)
+    # The second limit covers all addresses together, because a client can pretend to be many of them.
+    attempts = [(f"admin-login:{ratelimit.client_ip(request)}", 8), ("admin-login", 60)]
+    for key, most in attempts:
+        ratelimit.check(key, most, 900)
+    if hmac.compare_digest(payload.password.encode(), settings.ADMIN_PASSWORD.encode()):
+        ratelimit.clear(attempts[0][0])
         return AdminLoginResponse(token=settings.ADMIN_TOKEN)
+    for key, _ in attempts:
+        ratelimit.hit(key)
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Incorrect admin password"
@@ -175,12 +188,8 @@ async def upload_document(
     _require_tutor(tutor_id)
     file.filename = _safe_filename(file.filename)
     ext = file.filename.split(".")[-1].lower() if "." in file.filename else ""
-    allowed_exts = {"pdf", "txt", "docx", "doc", "md", "markdown", "csv"}
-    if ext not in allowed_exts:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"File extension '.{ext}' is not supported. Allowed formats: PDF, TXT, DOCX, MD, CSV."
-        )
+    if ext not in manage.ALLOWED_EXTENSIONS:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=manage.unsupported_message(ext))
 
     doc_id = str(uuid.uuid4())
     save_filename = f"{doc_id}_{file.filename}"
@@ -192,10 +201,10 @@ async def upload_document(
         file_size = len(content)
         with open(save_path, "wb") as f:
             f.write(content)
-    except Exception as e:
+    except Exception:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to save file: {str(e)}"
+            detail="The file could not be saved on the server. Check that its disk is not full."
         )
 
     # Insert pending record in SQLite
@@ -218,7 +227,7 @@ async def upload_document(
             filename=file.filename,
             file_type=ext
         )
-    except Exception as e:
+    except Exception:
         # Document status is set to FAILED by pipeline
         pass
 
@@ -237,18 +246,14 @@ async def batch_upload_documents(
     Parses and indexes each document, reporting successful and failed items.
     """
     _require_tutor(tutor_id)
-    allowed_exts = {"pdf", "txt", "docx", "doc", "md", "markdown", "csv"}
     successful: List[DocumentResponse] = []
     failed: List[dict] = []
 
     for file in files:
         filename = _safe_filename(file.filename)
         ext = filename.split(".")[-1].lower() if "." in filename else ""
-        if ext not in allowed_exts:
-            failed.append({
-                "filename": filename,
-                "error": f"Unsupported extension '.{ext}'. Allowed: PDF, TXT, DOCX, MD, CSV."
-            })
+        if ext not in manage.ALLOWED_EXTENSIONS:
+            failed.append({"filename": filename, "error": manage.unsupported_message(ext)})
             continue
 
         doc_id = str(uuid.uuid4())
@@ -283,10 +288,10 @@ async def batch_upload_documents(
                 r = db.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
                 successful.append(_doc_response(r))
         except Exception as e:
-            failed.append({
-                "filename": filename,
-                "error": str(e)
-            })
+            logger.warning("Batch upload of %s failed: %s", filename, e)
+            with get_db() as db:
+                r = db.execute("SELECT error_message FROM documents WHERE id = ?", (doc_id,)).fetchone()
+            failed.append({"filename": filename, "error": (r and r["error_message"]) or "This file could not be read."})
 
     return BatchUploadResponse(
         successful=successful,
@@ -306,12 +311,8 @@ async def update_document(
     """
     file.filename = _safe_filename(file.filename)
     ext = file.filename.split(".")[-1].lower() if "." in file.filename else ""
-    allowed_exts = {"pdf", "txt", "docx", "doc", "md", "markdown", "csv"}
-    if ext not in allowed_exts:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"File extension '.{ext}' is not supported. Allowed formats: PDF, TXT, DOCX, MD, CSV."
-        )
+    if ext not in manage.ALLOWED_EXTENSIONS:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=manage.unsupported_message(ext))
 
     with get_db() as db:
         existing = db.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
@@ -327,10 +328,10 @@ async def update_document(
         file_size = len(content)
         with open(save_path, "wb") as f:
             f.write(content)
-    except Exception as e:
+    except Exception:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to save replacement file: {str(e)}"
+            detail="The file could not be saved on the server. Check that its disk is not full."
         )
 
     # Clean old chunks from database and purge from vector store
@@ -356,7 +357,7 @@ async def update_document(
             filename=file.filename,
             file_type=ext
         )
-    except Exception as e:
+    except Exception:
         pass
 
     with get_db() as db:
@@ -434,3 +435,78 @@ async def get_metrics(tutor_id: str | None = Query(default=None), authorized: bo
         feedback_negative=neg_feedback,
         positive_ratio=round(pos_ratio, 2)
     )
+
+
+# --------------------------------------------------------------------------- students
+_STUDENTS = """
+    SELECT u.id, u.name, u.email, u.created_at,
+           (SELECT MAX(s.last_active) FROM sessions s WHERE s.user_id = u.id) AS last_active,
+           (SELECT COUNT(*) FROM tutors t WHERE t.owner_id = u.id) AS tutors,
+           (SELECT COUNT(*) FROM lesson_progress p WHERE p.user_id = u.id AND p.status = 'completed') AS lessons_completed,
+           (SELECT COALESCE(SUM(d.turns), 0) FROM usage_daily d WHERE d.user_id = u.id) AS replies,
+           (SELECT COALESCE(SUM(d.voice_seconds), 0) FROM usage_daily d WHERE d.user_id = u.id) AS voice_seconds
+    FROM users u"""
+RESET_LINK_HOURS = 24
+
+
+@router.get("/students")
+async def list_students(
+    search: str = Query(default="", max_length=200), limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0),
+    authorized: bool = Depends(verify_admin_token),
+):
+    """Everyone with an account, newest first, with how much they have used the tutor."""
+    escaped = search.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    where, args = (" WHERE LOWER(u.name) LIKE ? OR u.email LIKE ?", (f"%{escaped}%",) * 2) if escaped else ("", ())
+    with get_db() as db:
+        total = db.execute(f"SELECT COUNT(*) AS n FROM users u{where}", args).fetchone()["n"]
+        rows = db.execute(f"{_STUDENTS}{where} ORDER BY u.created_at DESC, u.id LIMIT ? OFFSET ?", (*args, limit, offset)).fetchall()
+    return {"total": total, "students": [
+        {**dict(r), "created_at": str(r["created_at"]), "last_active": str(r["last_active"]) if r["last_active"] else None,
+         "replies": int(r["replies"]), "voice_minutes": round(int(r["voice_seconds"]) / 60, 1)} for r in rows
+    ]}
+
+
+def _csv_cell(value) -> str:
+    """Students choose their own names: never let one run as a formula when the file is opened in a spreadsheet."""
+    text = "" if value is None else str(value)
+    return f"'{text}" if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
+@router.get("/students.csv")
+async def export_students(authorized: bool = Depends(verify_admin_token)):
+    """The student list as a spreadsheet, for example to email everyone who tried the trial."""
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(["Name", "Email", "Joined", "Last active", "Tutors", "Lessons completed", "Tutor replies", "Voice minutes"])
+    with get_db() as db:
+        for r in db.execute(f"{_STUDENTS} ORDER BY u.created_at"):
+            writer.writerow([_csv_cell(v) for v in (
+                r["name"], r["email"], str(r["created_at"])[:10], str(r["last_active"] or "")[:10], r["tutors"],
+                r["lessons_completed"], r["replies"], round(int(r["voice_seconds"]) / 60, 1),
+            )])
+    return Response(out.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": 'attachment; filename="students.csv"'})
+
+
+@router.post("/students/{user_id}/reset-link")
+async def create_reset_link(user_id: str, authorized: bool = Depends(verify_admin_token)):
+    """A one-time link for a student who forgot their password. Send it to them yourself, after checking who is asking."""
+    with get_db() as db:
+        if not db.execute("SELECT 1 FROM users WHERE id = ?", (user_id,)).fetchone():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found")
+    token = auth.create_reset_token(user_id, minutes=RESET_LINK_HOURS * 60)
+    return {"path": f"/reset?token={token}", "hours": RESET_LINK_HOURS}
+
+
+@router.get("/feedback")
+async def list_feedback(limit: int = Query(default=30, ge=1, le=200), authorized: bool = Depends(verify_admin_token)):
+    """The latest thumbs up and down, with the student's comment and the start of the reply it is about."""
+    with get_db() as db:
+        rows = db.execute(
+            "SELECT f.id, f.rating, f.comment, f.created_at, t.name AS tutor, t.subject, m.content FROM feedback f "
+            "JOIN sessions s ON s.id = f.session_id LEFT JOIN tutors t ON t.id = s.tutor_id LEFT JOIN messages m ON m.id = f.message_id "
+            "ORDER BY f.created_at DESC LIMIT ?", (limit,),
+        ).fetchall()
+    return {"feedback": [
+        {"id": r["id"], "rating": r["rating"], "comment": r["comment"] or "", "created_at": str(r["created_at"]),
+         "tutor": r["subject"] or r["tutor"] or "", "excerpt": visuals.strip_markers(r["content"])[:240]} for r in rows
+    ]}

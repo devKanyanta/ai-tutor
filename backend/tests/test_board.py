@@ -8,6 +8,7 @@ import pytest
 from app.tutor import board
 from app.tutor.board import BoardState, ItemScanner, clean_expression, load_board, validate_item
 from app.tutor.visuals import VizStreamFilter
+from fakes import offline  # noqa: F401
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend" / "src" / "components" / "board"
 
@@ -155,13 +156,50 @@ def test_board_survives_a_reload_and_can_still_point_back():
     assert ops(reloaded.apply_batch([{"op": "mark", "target": "t"}])) == ["mark"]
 
 
+def test_arrows_and_pointing_build_on_the_drawing_that_is_up():
+    def drawn_before():
+        state = BoardState()
+        state.apply_batch([{"op": "draw", "id": "cell", "shape": "rect", "x": 50, "y": 60, "w": 30, "h": 18}])
+        state.begin_turn()
+        return state
+    arrow = {"op": "draw", "shape": "arrow", "points": [[20, 80], [40, 70]], "label": "water"}
+    assert ops(drawn_before().apply_batch([arrow])) == ["draw"], "an arrow alone points at what is there"
+    assert ops(drawn_before().apply_batch([arrow, SUN])) == ["page", "draw", "icon"], "a new picture that starts with an arrow"
+    assert ops(drawn_before().apply_batch([{"op": "mark", "target": "cell"}, SUN])) == ["mark", "icon"]
+    state = drawn_before()
+    state.apply_batch([{"op": "mark", "target": "cell"}])
+    assert ops(state.apply_batch([SUN])) == ["icon"], "pointing first, drawing in the next step"
+    state.begin_turn()
+    assert ops(state.apply_batch([{**SUN, "id": "s2"}])) == ["page", "icon"]
+
+
+def test_a_new_lesson_starts_on_a_clean_page():
+    state = BoardState()
+    state.apply_batch([{"op": "write", "id": "t", "text": "Lesson Complete", "style": "title"}])
+    state.begin_turn()
+    state.new_lesson()
+    assert "clean page" in state.summary() and "Lesson Complete" not in state.summary()
+    assert ops(state.apply_batch([{"op": "mark", "target": "t"}])) == ["mark"], "pointing back at the last lesson is fine"
+    # Writing first and then drawing turns the page once, before the writing.
+    assert ops(state.apply_batch([{"op": "write", "text": "Market Failure", "style": "title"}, SUN])) == ["page", "write", "icon"]
+    assert ops(state.apply_batch([{"op": "write", "text": "Externalities"}])) == ["write"]
+
+    asked = BoardState()   # the tutor turning the page itself must not turn it twice
+    asked.apply_batch([{"op": "write", "text": "Old"}])
+    asked.new_lesson()
+    assert ops(asked.apply_batch([{"op": "page"}, {"op": "write", "text": "Old"}])) == ["page", "write"]
+    empty = BoardState()
+    empty.new_lesson()
+    assert ops(empty.apply_batch([{"op": "write", "text": "First"}])) == ["write"]
+
+
 def test_a_turn_cannot_flood_the_board():
     state = BoardState()
-    assert len(state.apply_batch([{"op": "write", "text": "x"}] * 500)) == board.MAX_ITEMS_PER_TURN
+    assert len(state.apply_batch([{"op": "write", "text": f"x {n}"} for n in range(500)])) == board.MAX_ITEMS_PER_TURN
 
 
 # --------------------------------------------------------------------------- lessons
-def test_text_lesson_streams_and_saves_the_board(monkeypatch):
+def test_text_lesson_streams_and_saves_the_board(offline, monkeypatch):
     from fastapi.testclient import TestClient
     from app.core.config import settings
     from app.main import app
@@ -228,7 +266,7 @@ def test_voice_lesson_draws_in_step_with_speech_and_saves_the_board(monkeypatch)
     def draws(*items): return types.LiveServerMessage(tool_call=types.LiveServerToolCall(function_calls=[
         types.FunctionCall(id="1", name=board.DRAW_TOOL_NAME, args={"items": list(items)})]))
     live = _FakeLive([
-        draws(TITLE), said("Hello there. "), draws({"op": "math", "id": "m1", "latex": "a^2"}, {"op": "bogus"}), said("Look at this."),
+        draws(TITLE), said("Hello there."), draws({"op": "math", "id": "m1", "latex": "a^2"}, {"op": "bogus"}), said("Look at this."),
         types.LiveServerMessage(server_content=types.LiveServerContent(turn_complete=True)),
         draws(SUN), said("And here is the sun"),   # the student leaves in the middle of this one
     ])
@@ -259,10 +297,41 @@ def test_voice_lesson_draws_in_step_with_speech_and_saves_the_board(monkeypatch)
         assert order == ["write", "assistant_text", "math", "assistant_text", "icon", "assistant_text"]
         saved, unfinished = memory.get_recent_messages(sid)
         assert unfinished["content"] == "And here is the sun" and ops(unfinished["board"]) == ["icon"]
-        assert saved["content"] == "Hello there. Look at this."
-        assert ops(saved["board"]) == ["write", "math"] and saved["board"][1]["at"] == len("Hello there. ")
+        assert saved["content"] == "Hello there. Look at this.", "the transcript leaves out the space after a drawing"
+        assert ops(saved["board"]) == ["write", "math"] and saved["board"][1]["at"] == len("Hello there.")
         assert live.tool_responses[1].response["result"] == "1 drawn, 1 skipped (not a valid item)"
         # Both tools must block: otherwise Gemini 3.8 Live ends its turn at every drawing and answers before searching.
         declared = {d["name"]: d["behavior"] for d in live.config["tools"][0]["function_declarations"]}
         assert declared == {"draw_on_board": "BLOCKING", "search_curriculum": "BLOCKING"}
         client.delete(f"/api/admin/tutors/{tid}", headers={"Authorization": f"Bearer {settings.ADMIN_TOKEN}"})
+
+
+@pytest.mark.parametrize("raw, shown", [
+    ("Price > Equilibrium", r"\text{Price} > \text{Equilibrium}"),
+    ("Force = mass \\times acceleration", r"\text{Force} = \text{mass} \times \text{acceleration}"),
+    ("\\text{speed} = \\frac{distance}{time}", r"\text{speed} = \frac{\text{distance}}{\text{time}}"),
+    ("x^2 - 5x + 6 = 0", "x^2 - 5x + 6 = 0"),
+    ("\\sin(2x) + abc", "\\sin(2x) + abc"),
+    ("\\ce{2NaOH + H2SO4 -> Na2SO4 + 2H2O}", "\\ce{2NaOH + H2SO4 -> Na2SO4 + 2H2O}"),
+    ("\\begin{aligned} y &= 2x \\end{aligned}", "\\begin{aligned} y &= 2x \\end{aligned}"),
+    ("\\operatorname{rank}(A) = rank of A", "\\operatorname{rank}(A) = \\text{rank of} A"),
+])
+def test_words_in_maths_are_set_as_words(raw, shown):
+    assert board.MathItem(op="math", latex=raw).latex == shown
+
+
+def test_misnamed_text_is_still_written():
+    assert board.WriteItem.model_validate({"op": "write", "id": "b8", "note": "Shortage: prices rise"}).text == "Shortage: prices rise"
+    with pytest.raises(ValueError):
+        board.WriteItem.model_validate({"op": "write", "id": "b8", "style": "bullet"})
+
+
+def test_the_same_line_is_not_written_twice_on_a_page():
+    state = BoardState()
+    first = state.apply({"op": "write", "id": "a", "text": "• Prices rise", "style": "bullet"})
+    assert first[0]["text"] == "Prices rise", "the board draws its own bullet"
+    assert state.apply({"op": "write", "id": "b", "text": "prices  rise", "style": "bullet"}) == []
+    mark = state.apply({"op": "mark", "target": "b", "kind": "underline"})
+    assert mark[0]["target"] == "a", "a mark on the repeated line goes to the one on the board"
+    state.apply({"op": "page"})
+    assert state.apply({"op": "write", "text": "Prices rise"}), "a clean page may repeat it"

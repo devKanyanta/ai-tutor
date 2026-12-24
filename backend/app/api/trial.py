@@ -6,7 +6,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 
-from app.core import auth, trial
+from app.core import auth, ratelimit, trial
 from app.core.config import settings
 from app.db.database import get_db
 from app.ingestion.pipeline import pipeline
@@ -23,7 +23,8 @@ ONE_MATERIAL_RULE = (
 
 def _safe_filename(name: str | None) -> str:
     cleaned = Path((name or "").replace("\\", "/")).name.strip()
-    return cleaned or "course-material"
+    stem, dot, ext = cleaned.rpartition(".")
+    return (f"{stem[:100]}{dot}{ext[:12]}" if dot else cleaned[:100]) or "course-material"
 
 
 @router.get("/status")
@@ -47,7 +48,9 @@ async def create_trial_tutor(
     filename = _safe_filename(file.filename)
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if ext not in manage.ALLOWED_EXTENSIONS:
-        raise HTTPException(status_code=400, detail="That file type isn't supported. Use PDF, Word, TXT, Markdown or CSV.")
+        raise HTTPException(status_code=400, detail=manage.unsupported_message(ext))
+    # Reading a file costs AI time even if the tutor is deleted right after, so making and deleting on repeat is limited.
+    ratelimit.limit(f"create-tutor:{user['id']}", 12, 86400, "You've made a lot of tutors today. Please try again tomorrow.")
 
     max_bytes = settings.TRIAL_MAX_UPLOAD_MB * 1024 * 1024
     content = await file.read(max_bytes + 1)
@@ -85,14 +88,14 @@ async def create_trial_tutor(
     error = None
     try:
         await asyncio.to_thread(pipeline.process_file, doc_id=doc_id, file_path=save_path, filename=filename, file_type=ext)
-    except Exception as exc:  # the pipeline records FAILED itself
-        error = str(exc)
+    except Exception:  # the pipeline logs it and records FAILED with a message for the student
+        error = "please check it opens on your computer and try again."
     with get_db() as db:
         doc = db.execute("SELECT status, error_message FROM documents WHERE id = ?", (doc_id,)).fetchone()
     if error or not doc or doc["status"] != "READY":
         manage.delete_tutor_data(tutor_id)  # a failed upload must not use up one of the student's tutor slots
-        detail = (doc["error_message"] if doc else None) or error or "unknown error"
-        raise HTTPException(status_code=422, detail=f"We couldn't read that file: {detail}")
+        detail = (doc["error_message"] if doc else None) or error or "Please try again."
+        raise HTTPException(status_code=422, detail=f"We couldn't use that file. {detail}")
 
     lessons = course.outline(tutor_id)
     return {"id": tutor_id, "name": name, "subject": subject, "lesson_count": len(lessons), "filename": filename}

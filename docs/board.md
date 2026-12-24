@@ -34,7 +34,8 @@ positions text. Every item has an `id`, which `mark` and `erase` refer to, inclu
 3. **Voice lessons.** The model calls the `draw_on_board` tool. Items go down the same WebSocket as the audio, and
    the browser holds each one until the voice reaches that point.
 4. **State.** `BoardState` keeps ids unique, resolves targets and decides page turns: a new sketch or title in a
-   new reply starts a clean page, unless the item says `"add": true`.
+   new reply starts a clean page, unless the item says `"add": true`, the tutor has just pointed at the current drawing, or it
+   only adds arrows and lines. A new lesson always starts on a clean page.
 5. **Saving.** Items are stored with the message in `messages.board` (migration `0003_message_board`). `at` is how
    far into the reply's words each item was drawn. A voice reply that is cut short is saved too.
 6. **Drawing** (`frontend/src/components/board/`). `validate.ts` checks every item again, `pages.ts` lays out the

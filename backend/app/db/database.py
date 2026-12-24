@@ -4,16 +4,18 @@
 (`?` placeholders, rows readable by column name) on top of a pooled SQLAlchemy engine, so queries stay plain,
 parameterised SQL. The schema itself lives in `app/db/tables.py` and is created and changed by Alembic.
 """
+import logging
 import re
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Optional, Sequence
+from typing import Any, Iterator, Optional, Sequence
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection, Engine, Result
 
 from app.core.config import settings
 
+logger = logging.getLogger(__name__)
 _engine: Optional[Engine] = None
 _PLACEHOLDER = re.compile(r"\?")
 
@@ -82,8 +84,17 @@ def init_db() -> None:
     """Bring the database schema up to date (runs Alembic migrations)."""
     from alembic import command
     from alembic.config import Config
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
 
     backend_dir = Path(__file__).resolve().parents[2]
     config = Config(str(backend_dir / "alembic.ini"))
     config.set_main_option("script_location", str(backend_dir / "alembic"))
+    # After a rollback the database can be ahead of the code. Migrations here only add things, so older code still works.
+    known = {r.revision for r in ScriptDirectory.from_config(config).walk_revisions()}
+    with get_engine().connect() as conn:
+        current = MigrationContext.configure(conn).get_current_revision()
+    if current and current not in known:
+        logger.warning("The database is at revision %s, which is newer than this code. Skipping migrations.", current)
+        return
     command.upgrade(config, "head")

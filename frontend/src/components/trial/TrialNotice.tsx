@@ -1,4 +1,5 @@
 import { FlaskConical } from 'lucide-react';
+import { Link } from '../../router';
 import type { TrialStatus } from '../../types';
 
 const minutes = (seconds: number) => Math.floor(seconds / 60);
@@ -12,15 +13,10 @@ export const TrialNotice: React.FC<{ trial: TrialStatus | null }> = ({ trial }) 
     </p>
     {trial && (
       <p className="mt-2 text-xs text-ink-600">
-        Today you have <strong>{trial.remaining.turns}</strong> of {trial.limits.daily_turns} tutor replies and{' '}
-        <strong>{minutes(trial.remaining.voice_seconds)}</strong> of {trial.limits.daily_voice_minutes} voice minutes left.
-        Tutors: {trial.usage.tutors} of {trial.limits.max_tutors}. Course files up to {trial.limits.max_upload_mb} MB.
+        Left today: <strong>{trial.remaining.turns}</strong> of {trial.limits.daily_turns} tutor replies and{' '}
+        <strong>{minutes(trial.remaining.voice_seconds)}</strong> of {trial.limits.daily_voice_minutes} voice minutes.
+        {' '}<Link to="/contact" className="font-medium underline underline-offset-2 hover:text-ink-900">Questions or feedback?</Link>
       </p>
     )}
-    <p className="mt-2 text-xs text-ink-600">
-      Questions or feedback? <a className="font-medium underline" href="mailto:mapalokanyanta1@gmail.com">mapalokanyanta1@gmail.com</a>
-      {' · '}<a className="font-medium underline" href="tel:+260765237189">0765237189</a>
-      {' · '}<a className="font-medium underline" href="https://github.com/devKanyanta" target="_blank" rel="noreferrer">@devKanyanta</a>
-    </p>
   </aside>
 );

@@ -50,7 +50,8 @@ export const MetricsOverview: React.FC<{ metrics: Metrics | null; loading?: bool
       </div>
     );
   }
-  const satisfaction = Math.round(metrics.positive_ratio * 100);
+  const rated = metrics.feedback_positive + metrics.feedback_negative > 0;
+  const satisfaction = rated ? Math.round(metrics.positive_ratio * 100) : 0;
 
   return (
     <section aria-label="Course and student metrics" className="mb-8 grid gap-3 sm:gap-4 grid-cols-2 lg:grid-cols-3">
@@ -64,8 +65,8 @@ export const MetricsOverview: React.FC<{ metrics: Metrics | null; loading?: bool
           <p className="text-sm font-medium text-ink-500">Student satisfaction</p>
           <span className="flex h-9 w-9 items-center justify-center rounded-md bg-ink-100 text-ink-600"><ThumbsUp className="h-5 w-5" /></span>
         </div>
-        <p className="font-serif mt-2 text-3xl font-semibold sm:mt-3 sm:text-4xl text-ink-900">{satisfaction}<span className="ml-0.5 text-xl text-ink-400">%</span></p>
-        <div className="mt-2 h-2 overflow-hidden rounded-full bg-ink-100" role="img" aria-label={`${satisfaction}% positive feedback`}>
+        <p className="font-serif mt-2 text-3xl font-semibold sm:mt-3 sm:text-4xl text-ink-900">{rated ? <>{satisfaction}<span className="ml-0.5 text-xl text-ink-400">%</span></> : <span className="text-xl text-ink-500">No ratings yet</span>}</p>
+        <div className="mt-2 h-2 overflow-hidden rounded-full bg-ink-100" role="img" aria-label={rated ? `${satisfaction}% positive feedback` : 'No ratings yet'}>
           <div className="h-full rounded-full bg-board-600 transition-all duration-1000 ease-out" style={{ width: `${satisfaction}%` }} />
         </div>
         <p className="mt-1.5 text-xs text-ink-500">{metrics.feedback_positive} helpful · {metrics.feedback_negative} unclear</p>

@@ -4,6 +4,7 @@ import binascii
 import inspect
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -19,13 +20,15 @@ from app.core.security import anonymize_text
 from app.db.database import get_db
 from app.db.models import ChatRequest, FeedbackRequest, FeedbackResponse, NewSessionRequest, OpenRequest, TutorResponse
 from app.rag.retriever import retriever
-from app.tutor import board, course, lesson, visuals
-from app.tutor.engine import tutor_engine
+from app.tutor import board, course, lesson, notes as study_notes, visuals
+from app.tutor.engine import REPLY_FAILED, tutor_engine
 from app.tutor.memory import memory
 from app.tutor.prompts import SOCRATIC_TUTOR_SYSTEM_PROMPT, tutor_persona_block
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
+
+HISTORY_LIMIT = 200   # messages a returning student can look back through
 
 
 class TrialLimitReached(Exception):
@@ -35,8 +38,12 @@ class TrialLimitReached(Exception):
 @router.websocket("/voice/{session_id}")
 async def voice_lesson(websocket: WebSocket, session_id: str):
     """Proxy a hands-free Gemini Live voice lesson while keeping credentials server-side."""
-    await websocket.accept()
-    user = auth.user_from_token(websocket.query_params.get("token"))
+    # The sign-in token travels as a WebSocket subprotocol ("bearer", <token>), because addresses end up in server logs.
+    # The query string is still accepted for browsers holding an older copy of the app.
+    offered = [p.strip() for p in websocket.headers.get("sec-websocket-protocol", "").split(",")]
+    by_protocol = len(offered) == 2 and offered[0] == "bearer"
+    await websocket.accept(subprotocol="bearer" if by_protocol else None)
+    user = auth.user_from_token(offered[1] if by_protocol else websocket.query_params.get("token"))
     if not user:
         await websocket.send_json({"type": "error", "message": "Please sign in to start a lesson."})
         await websocket.close(code=4401)
@@ -325,6 +332,8 @@ async def voice_lesson(websocket: WebSocket, session_id: str):
                     if content.output_transcription and content.output_transcription.text:
                         await commit_if_waiting()
                         text_delta = content.output_transcription.text
+                        if re.search(r"[a-z0-9)][.!?]$", assistant_text) and text_delta[0].isupper():
+                            text_delta = f" {text_delta}"   # after a pause to draw, the transcript drops the space
                         assistant_text += text_delta
                         await websocket.send_json({
                             "type": "assistant_text",
@@ -403,6 +412,8 @@ async def voice_lesson(websocket: WebSocket, session_id: str):
                                 session_id, student_text, query, retrieve, tutor_engine.client, send_status
                             )
                             chunks, in_bounds, directive = prep.chunks, prep.in_bounds, prep.directive
+                            if prep.new_plan:
+                                board_state.new_lesson()
                         else:
                             chunks, in_bounds, directive = [], False, ""
                         current_sources = [
@@ -463,6 +474,8 @@ async def voice_lesson(websocket: WebSocket, session_id: str):
                     "so they should check back soon. Do not teach anything."
                 )
             else:
+                if prep.new_plan:
+                    board_state.new_lesson()
                 opening_context = "\n\n---\n".join(
                     f"[Source: {c.get('filename', 'course material')} (Section {c.get('chunk_index', 0) + 1})]\n{c.get('content', '')}"
                     for c in prep.chunks
@@ -583,8 +596,20 @@ async def get_course(tutor_id: str, user: dict = Depends(auth.current_user)):
 async def get_session_history(session_id: str, user: dict = Depends(auth.current_user)):
     """Retrieve chat history for a session (REQ-UI-03)."""
     auth.require_session(session_id, user)
-    messages = memory.get_recent_messages(session_id)
-    return {"session_id": session_id, "messages": messages}
+    messages = memory.get_recent_messages(session_id, HISTORY_LIMIT)
+    with get_db() as db:
+        ratings = {r["message_id"]: r["rating"] for r in db.execute(
+            "SELECT message_id, rating FROM feedback WHERE session_id = ? ORDER BY created_at", (session_id,))}
+    return {"session_id": session_id, "messages": [{**m, "feedback": ratings.get(m["id"])} for m in messages]}
+
+
+@router.get("/tutors/{tutor_id}/notes")
+def get_notes(tutor_id: str, user: dict = Depends(auth.current_user)):
+    """Study notes: what each lesson has covered so far and what the tutor put on the board."""
+    found = _tutor_rows(user["id"], "AND t.id = ?", (tutor_id,))
+    if not found:
+        raise HTTPException(status_code=404, detail="Tutor not found")
+    return {"tutor": found[0], "lessons": study_notes.for_tutor(tutor_id, user["id"])}
 
 
 @router.get("/session/{session_id}/state")
@@ -604,7 +629,7 @@ async def reset_lesson(session_id: str, user: dict = Depends(auth.current_user))
 
 @router.post("/session/{session_id}/clear")
 async def clear_session(session_id: str, user: dict = Depends(auth.current_user)):
-    """Clear the conversation and restart the current lesson. Completed lessons stay completed."""
+    """Clear the current lesson's conversation so it can start again. Completed lessons stay completed."""
     auth.require_session(session_id, user)
     memory.clear_session(session_id)
     return {"status": "success", "message": "Session cleared"}
@@ -622,10 +647,11 @@ async def stream_chat(payload: ChatRequest, user: dict = Depends(auth.current_us
                     "event": "message",
                     "data": json.dumps(event),
                 }
-        except Exception as exc:
+        except Exception:
+            logger.exception("A text reply failed")
             yield {
                 "event": "message",
-                "data": json.dumps({"type": "error", "message": str(exc)}),
+                "data": json.dumps({"type": "error", "message": REPLY_FAILED}),
             }
 
     return EventSourceResponse(event_generator())
@@ -633,20 +659,29 @@ async def stream_chat(payload: ChatRequest, user: dict = Depends(auth.current_us
 
 @router.post("/open")
 async def open_lesson(payload: OpenRequest, user: dict = Depends(auth.current_user)):
-    """The tutor speaks first: start the student's next lesson (or resume it). Only for an empty conversation."""
+    """
+    The tutor speaks first: start the lesson the student picked, or their next one (or resume it). Without a picked
+    lesson (or a restart) it does nothing in an existing conversation, so opening the page twice never adds a second greeting.
+    The exception is a lesson whose first words never arrived: that one is opened again.
+    """
     auth.require_session(payload.session_id, user)
-    if not memory.get_recent_messages(payload.session_id):
+    under_way = (
+        not payload.lesson_id and not payload.restart and bool(memory.get_recent_messages(payload.session_id))
+        and not lesson.is_unopened(payload.session_id, lesson.load_state(payload.session_id))
+    )
+    if not under_way:
         trial.ensure_turn_budget(user["id"])
 
     async def event_generator():
-        if memory.get_recent_messages(payload.session_id):
+        if under_way:
             yield {"event": "message", "data": json.dumps({"type": "done", "message_id": "", "session_id": payload.session_id})}
             return
         try:
-            async for event in tutor_engine.stream_response(payload.session_id, "", opening=True):
+            async for event in tutor_engine.stream_response(payload.session_id, "", opening=True, lesson_id=payload.lesson_id):
                 yield {"event": "message", "data": json.dumps(event)}
-        except Exception as exc:
-            yield {"event": "message", "data": json.dumps({"type": "error", "message": str(exc)})}
+        except Exception:
+            logger.exception("Opening a lesson failed")
+            yield {"event": "message", "data": json.dumps({"type": "error", "message": REPLY_FAILED})}
 
     return EventSourceResponse(event_generator())
 
@@ -659,6 +694,8 @@ async def submit_feedback(payload: FeedbackRequest, user: dict = Depends(auth.cu
     anonymized_comment = anonymize_text(payload.comment) if payload.comment else None
 
     with get_db() as db:
+        # One opinion per reply: changing your mind, or adding a comment, replaces the earlier one.
+        db.execute("DELETE FROM feedback WHERE session_id = ? AND message_id = ?", (payload.session_id, payload.message_id))
         db.execute(
             """
             INSERT INTO feedback (id, session_id, message_id, rating, comment)

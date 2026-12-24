@@ -13,6 +13,7 @@ from app.tutor.visuals import (
     validate_spec,
     validate_visuals_json,
 )
+from fakes import offline  # noqa: F401
 
 
 def svg_spec(**overrides):
@@ -50,6 +51,13 @@ def test_valid_specs_for_every_renderer():
         "atoms": [{"element": "O", "x": 0, "y": 0, "z": 0}, {"element": "H", "x": 1, "y": 0, "z": 0}],
         "bonds": [[0, 1]],
     }})
+
+
+def test_atoms_accept_a_position_list_and_never_pile_up():
+    molecule = lambda *atoms: validate_spec({"renderer": "three", "config": {"template": "molecule", "atoms": list(atoms), "bonds": [[0, 1]]}})
+    water = molecule({"element": "O", "position": [0, 0, 0]}, {"element": "H", "position": [1, 0.5, 0]})
+    assert [(a["x"], a["y"]) for a in water["config"]["atoms"]] == [(0, 0), (1, 0.5)]
+    assert molecule({"element": "O"}, {"element": "H"}) is None
 
 
 def test_rejects_unknown_renderer_and_garbage():
@@ -224,7 +232,7 @@ def _collect(agen):
     return asyncio.run(run())
 
 
-def test_engine_streams_visualization_events_and_persists_them(monkeypatch):
+def test_engine_streams_visualization_events_and_persists_them(offline, monkeypatch):
     from fastapi.testclient import TestClient
     from app.main import app
     from app.tutor.engine import tutor_engine
@@ -270,7 +278,7 @@ def test_engine_streams_visualization_events_and_persists_them(monkeypatch):
         client.delete(f"/api/admin/tutors/{tid}", headers={"Authorization": f"Bearer {settings.ADMIN_TOKEN}"})
 
 
-def test_engine_survives_text_without_any_visuals(monkeypatch):
+def test_engine_survives_text_without_any_visuals(offline, monkeypatch):
     from fastapi.testclient import TestClient
     from app.main import app
     from app.tutor.engine import tutor_engine

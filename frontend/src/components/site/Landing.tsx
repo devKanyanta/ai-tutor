@@ -1,17 +1,18 @@
 import { useState } from 'react';
-import { ArrowRight, Mic, BookOpenCheck, Presentation, ShieldCheck, FileUp, BarChart3, Plus, Minus } from 'lucide-react';
+import { ArrowRight, Mic, BookOpenCheck, BookOpenText, Presentation, ShieldCheck, FileUp, Plus, Minus } from 'lucide-react';
 import { Link } from '../../router';
 import { SiteHeader, SiteFooter } from './SiteChrome';
 import { DemoLesson } from './DemoLesson';
 import { useReveal } from './useReveal';
 
 const FAQ = [
-  ['Will it just give students the answers?', 'No. The tutor explains an idea in small steps, then asks the student to predict, explain or apply it before moving on. If a student says they are stuck, it teaches directly instead of quizzing them.'],
+  ['Will it just give students the answers?', 'No. The tutor explains an idea in small steps, then asks the student to predict, explain or apply it. If a student says they are stuck, it teaches directly instead of quizzing them.'],
   ['Is it really free?', 'During the trial, yes. It has daily limits on tutor replies and voice time, and a small cap on tutors and file size. We are still building Socratic: the final version will be released later, and everyone who tried it will be told by email.'],
   ['Where do the answers come from?', 'Only from the document you upload. Every explanation shows the file and section it was drawn from. If a question is outside your materials, the tutor says so and steers back to the course.'],
-  ['What can I upload?', 'One PDF, Word (.docx), plain text, Markdown or CSV file per tutor. A tutor teaches a single course, so a Chemistry tutor never answers from your History notes. Want another subject? Make another tutor.'],
-  ['Do I need an account?', 'Yes, a free one, so your tutors and progress are saved and follow you across devices. Chats are stored without personal details: email addresses, phone numbers and ID-style numbers are removed before saving.'],
-  ['How does the voice lesson work?', 'The student presses start and talks. The tutor answers out loud, shows the explanation on the board as slides, and can be interrupted at any time. It needs a microphone and a secure (HTTPS) connection.'],
+  ['What can I upload?', 'One file per tutor: PDF (scans too), Word (.docx), plain text, Markdown, CSV, or a clear photo of a page. A tutor teaches a single course, so a Chemistry tutor never answers from your History notes. Want another subject? Make another tutor.'],
+  ['Do I need an account?', 'Yes, a free one, so your tutors, notes and progress are saved and follow you across devices. Email addresses, phone numbers and ID-style numbers are removed from chats before saving, and you can download or delete everything from your account page.'],
+  ['Can I revise from it later?', 'Yes. Every lesson collects its key ideas, practice tasks and boards into study notes that you can read, print or save as a PDF.'],
+  ['How does the voice lesson work?', 'Press start and talk. The tutor answers out loud, writes and draws on the board as it speaks, and you can interrupt at any time. It needs a microphone. You can always type instead.'],
 ];
 
 const Section: React.FC<{ id?: string; className?: string; children: React.ReactNode }> = ({ id, className = '', children }) => (
@@ -40,10 +41,10 @@ export const Landing: React.FC = () => {
                 Learn from your course, one idea at a time.
               </h1>
               <p className="anim-fade-up mt-6 max-w-lg text-lg leading-relaxed text-ink-600" style={{ animationDelay: '140ms' }}>
-                Upload your course notes and Socratic teaches only from them. Talk through a topic out loud, follow along on the board, and check your understanding before moving on.
+                Upload your course notes and Socratic teaches them to you, out loud or in writing. It draws on a board while it explains, and asks you questions as it goes.
               </p>
               <div className="anim-fade-up mt-9 flex flex-wrap items-center gap-3" style={{ animationDelay: '220ms' }}>
-                <Link to="/learn" className="btn btn-primary !px-6 !py-3.5 text-base">Try it free <ArrowRight className="h-4 w-4" /></Link>
+                <Link to="/learn" className="btn btn-primary px-6 py-3.5 text-base">Try it free <ArrowRight className="h-4 w-4" /></Link>
               </div>
               <p className="anim-fade-up mt-5 max-w-md text-sm text-ink-500" style={{ animationDelay: '300ms' }}>
                 Free trial with daily limits. We’re still building it; the full version is coming and we’ll email you when it’s out.
@@ -58,8 +59,8 @@ export const Landing: React.FC = () => {
           <div className="mx-auto grid max-w-6xl gap-10 md:grid-cols-3">
             {[
               [BookOpenCheck, 'Grounded in your materials', 'Answers come from the files you upload, with the source shown. Off-topic questions are politely steered back to the course.'],
-              [Presentation, 'Teaches, then asks', 'Short explanations on a board, one idea per slide, followed by a question. Students think before they are told.'],
-              [Mic, 'Speak or type', 'Hands-free voice lessons with a live transcript of what the student said, or plain typing when voice is not an option.'],
+              [Presentation, 'Draws while it explains', 'The tutor writes, sketches diagrams, plots graphs and works through maths on a board, stroke by stroke, then asks you a question.'],
+              [Mic, 'Speak or type', 'Have a real spoken lesson and interrupt whenever you like, or type when you can’t talk. Both follow the same lesson and save your place.'],
             ].map(([Icon, title, text], i) => {
               const I = Icon as typeof Mic;
               return (
@@ -82,9 +83,9 @@ export const Landing: React.FC = () => {
           <ol className="mt-14 grid gap-px overflow-hidden rounded-xl border border-ink-200 bg-ink-200 sm:grid-cols-2 lg:grid-cols-4">
             {[
               ['01', 'Warm-up', 'The tutor opens with a real situation or a question to get you thinking, and outlines what you will cover.'],
-              ['02', 'Learn', 'Key ideas arrive as slides, explained in plain language with examples drawn from your readings.'],
+              ['02', 'Learn', 'One idea at a time, explained in plain language and drawn on the board, with examples from your own material.'],
               ['03', 'Practice', 'You get one small problem or scenario to work through and receive specific feedback.'],
-              ['04', 'Recap', 'A short summary locks in the main points and suggests what to study next.'],
+              ['04', 'Recap', 'The main points once more, then on to the next lesson. Everything is saved in your study notes.'],
             ].map(([n, t, d], i) => (
               <li key={n} className="reveal bg-surface p-7" style={{ ['--d' as string]: `${i * 80}ms` }}>
                 <p className="font-serif text-3xl font-semibold text-board-400">{n}</p>
@@ -95,8 +96,8 @@ export const Landing: React.FC = () => {
           </ol>
         </Section>
 
-        {/* Educators */}
-        <Section id="educators" className="bg-board-900 text-[#f5efe4] on-dark">
+        {/* Free trial */}
+        <Section id="trial" className="bg-board-900 text-[#f5efe4] on-dark">
           <div className="grid items-center gap-14 lg:grid-cols-2">
             <div className="reveal">
               <p className="mb-3 text-sm font-semibold text-mark-300">Free trial</p>
@@ -106,9 +107,9 @@ export const Landing: React.FC = () => {
               </p>
               <ul className="mt-8 space-y-5">
                 {[
-                  [FileUp, 'One file per tutor', 'PDF, Word, Markdown, text or CSV. Each tutor teaches a single course, so subjects never get mixed.'],
+                  [FileUp, 'One file per tutor', 'PDF, Word, text, or a photo of a page. Each tutor teaches a single course, so subjects never get mixed.'],
                   [ShieldCheck, 'Stays on topic', 'The tutor declines to go beyond your material and resists attempts to change its role.'],
-                  [BarChart3, 'Pick up where you left off', 'Every lesson shows a percentage, and your place is saved to your account.'],
+                  [BookOpenText, 'Notes to revise from', 'Key ideas and boards from every lesson are kept for you, and your place is saved on every device.'],
                 ].map(([Icon, t, d]) => {
                   const I = Icon as typeof FileUp;
                   return (
@@ -119,7 +120,7 @@ export const Landing: React.FC = () => {
                   );
                 })}
               </ul>
-              <Link to="/learn" className="btn mt-10 bg-[#f5efe4] !px-6 !py-3 text-board-900 hover:bg-white">Create my tutor <ArrowRight className="h-4 w-4" /></Link>
+              <Link to="/learn" className="btn mt-10 bg-[#f5efe4] px-6 py-3 text-board-900 hover:bg-white">Create my tutor <ArrowRight className="h-4 w-4" /></Link>
             </div>
 
             <div className="reveal rounded-xl border border-white/15 bg-board-950/60 p-5" style={{ ['--d' as string]: '120ms' }} role="img" aria-label="Example tutors, each with a single course file">
@@ -149,7 +150,7 @@ export const Landing: React.FC = () => {
             <div className="reveal divide-y divide-ink-200 border-y border-ink-200">
               {FAQ.map(([q, a], i) => (
                 <div key={q}>
-                  <h3 className="!font-sans">
+                  <h3 >
                     <button
                       onClick={() => setOpen(open === i ? null : i)}
                       aria-expanded={open === i}
@@ -175,7 +176,7 @@ export const Landing: React.FC = () => {
             <h2 className="mx-auto max-w-2xl text-3xl text-white sm:text-5xl">Ready to learn it properly?</h2>
             <p className="mx-auto mt-4 max-w-lg text-[#c3cbdb]">Try it free with your own notes. It takes a minute to set up.</p>
             <div className="mt-8 flex flex-wrap justify-center gap-3">
-              <Link to="/learn" className="btn bg-[#f5efe4] !px-6 !py-3.5 text-base text-board-900 hover:bg-white">Try it free <ArrowRight className="h-4 w-4" /></Link>
+              <Link to="/learn" className="btn bg-[#f5efe4] px-6 py-3.5 text-base text-board-900 hover:bg-white">Try it free <ArrowRight className="h-4 w-4" /></Link>
             </div>
           </div>
         </section>
