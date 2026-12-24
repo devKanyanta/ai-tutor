@@ -13,8 +13,10 @@ export const TrialNotice: React.FC<{ trial: TrialStatus | null }> = ({ trial }) 
     </p>
     {trial && (
       <p className="mt-2 text-xs text-ink-600">
-        Left today: <strong>{trial.remaining.turns}</strong> of {trial.limits.daily_turns} tutor replies and{' '}
-        <strong>{minutes(trial.remaining.voice_seconds)}</strong> of {trial.limits.daily_voice_minutes} voice minutes.
+        {trial.unlimited ? <strong>No daily limits on this account.</strong> : <>
+          Left today: <strong>{trial.remaining.turns}</strong> of {trial.limits.daily_turns} tutor replies and{' '}
+          <strong>{minutes(trial.remaining.voice_seconds)}</strong> of {trial.limits.daily_voice_minutes} voice minutes.
+        </>}
         {' '}<Link to="/contact" className="font-medium underline underline-offset-2 hover:text-ink-900">Questions or feedback?</Link>
       </p>
     )}

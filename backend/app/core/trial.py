@@ -14,8 +14,21 @@ TRIAL_NOTICE = (
 _TODAY = "CAST((now() AT TIME ZONE 'UTC') AS date)"
 
 
-def limits() -> Dict[str, int]:
-    return {
+# For accounts in TRIAL_EXEMPT_EMAILS. High enough never to be met in a day, while still bounding a runaway page.
+_EXEMPT = {"max_tutors": 200, "max_upload_mb": 50, "daily_turns": 100_000, "daily_voice_minutes": 24 * 60}
+
+
+def is_exempt(user_id: str) -> bool:
+    emails = {e.strip().lower() for e in settings.TRIAL_EXEMPT_EMAILS.split(",") if e.strip()}
+    if not emails:
+        return False
+    with get_db() as db:
+        row = db.execute("SELECT email FROM users WHERE id = ?", (user_id,)).fetchone()
+    return bool(row) and row["email"].strip().lower() in emails
+
+
+def limits(exempt: bool = False) -> Dict[str, int]:
+    return dict(_EXEMPT) if exempt else {
         "max_tutors": settings.TRIAL_MAX_TUTORS,
         "max_upload_mb": settings.TRIAL_MAX_UPLOAD_MB,
         "daily_turns": settings.TRIAL_DAILY_TURNS,
@@ -37,8 +50,10 @@ def usage_today(user_id: str) -> Dict[str, int]:
 
 
 def status_for(user_id: str) -> Dict[str, Any]:
-    used, cap = usage_today(user_id), limits()
+    exempt = is_exempt(user_id)
+    used, cap = usage_today(user_id), limits(exempt)
     return {
+        "unlimited": exempt,
         "limits": cap,
         "usage": used,
         "remaining": {

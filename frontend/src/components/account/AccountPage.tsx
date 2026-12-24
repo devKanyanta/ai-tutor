@@ -115,12 +115,12 @@ const DeleteDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   );
 };
 
-const Meter: React.FC<{ label: string; used: number; of: number }> = ({ label, used, of }) => (
+const Meter: React.FC<{ label: string; used: number; of?: number }> = ({ label, used, of }) => (
   <div>
-    <p className="flex justify-between text-sm"><span className="font-medium text-ink-800">{label}</span><span className="tabular-nums text-ink-500">{used} of {of}</span></p>
-    <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-ink-100" role="progressbar" aria-label={label} aria-valuenow={used} aria-valuemin={0} aria-valuemax={of}>
+    <p className="flex justify-between text-sm"><span className="font-medium text-ink-800">{label}</span><span className="tabular-nums text-ink-500">{of === undefined ? used : `${used} of ${of}`}</span></p>
+    {of !== undefined && <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-ink-100" role="progressbar" aria-label={label} aria-valuenow={used} aria-valuemin={0} aria-valuemax={of}>
       <div className="h-full rounded-full bg-board-600" style={{ width: `${of ? Math.min(100, (used / of) * 100) : 0}%` }} />
-    </div>
+    </div>}
   </div>
 );
 
@@ -141,10 +141,10 @@ export const AccountPage: React.FC = () => {
       <Section title="Your details"><ProfileForm user={user} /></Section>
 
       {trial && (
-        <Section title="Free trial" intro="Daily amounts start again at midnight UTC.">
-          <Meter label="Tutor replies today" used={trial.usage.turns} of={trial.limits.daily_turns} />
-          <Meter label="Voice minutes today" used={Math.ceil(trial.usage.voice_seconds / 60)} of={trial.limits.daily_voice_minutes} />
-          <Meter label="Tutors" used={trial.usage.tutors} of={trial.limits.max_tutors} />
+        <Section title="Free trial" intro={trial.unlimited ? 'This account has no trial limits. Today’s use is still counted, from midnight UTC.' : 'Daily amounts start again at midnight UTC.'}>
+          <Meter label="Tutor replies today" used={trial.usage.turns} of={trial.unlimited ? undefined : trial.limits.daily_turns} />
+          <Meter label="Voice minutes today" used={Math.ceil(trial.usage.voice_seconds / 60)} of={trial.unlimited ? undefined : trial.limits.daily_voice_minutes} />
+          <Meter label="Tutors" used={trial.usage.tutors} of={trial.unlimited ? undefined : trial.limits.max_tutors} />
         </Section>
       )}
 
