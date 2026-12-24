@@ -29,7 +29,10 @@ function splitBlocks(text: string): string[] {
   return blocks;
 }
 
-const isStructured = (block: string) => /^(```|\$\$|#{1,3}\s|[-*+]\s|\d+[.)]\s|\||>)/.test(block);
+const isStructured = (block: string) => /^(```|\$\$|#{1,3}\s|[-*+]\s|\d+[.)]\s|\||>|\[\[viz:\d+\]\])/.test(block);
+
+/** A visualization marker is always its own slide (rendered by VisualizationCard). */
+const isVizMarker = (block: string) => /^\[\[viz:\d+\]\]$/.test(block.trim());
 
 function splitProse(block: string): string[] {
   const flat = block.replace(/\s*\n\s*/g, ' ');
@@ -64,7 +67,7 @@ export function toSlides(markdown: string): string[] {
   for (const piece of pieces) {
     const prev = slides[slides.length - 1];
     const small = (s: string) => s.length < MIN_SLIDE && !isStructured(s);
-    if (prev && (small(prev) || (small(piece) && prev.length + piece.length < MAX_PROSE + 80)) && !prev.startsWith('```') && !piece.startsWith('```')) {
+    if (prev && (small(prev) || (small(piece) && prev.length + piece.length < MAX_PROSE + 80)) && !prev.startsWith('```') && !piece.startsWith('```') && !isVizMarker(prev) && !isVizMarker(piece)) {
       slides[slides.length - 1] = `${prev}\n\n${piece}`;
     } else {
       slides.push(piece);

@@ -1,6 +1,9 @@
 import os
 import json
+import random
+import re
 import threading
+import time
 import logging
 import numpy as np
 from pathlib import Path
@@ -10,6 +13,34 @@ from google.genai import types
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
+
+# The Gemini free tier allows a limited number of embedded items per minute, and every text in a
+# batch counts. Indexing a document can legitimately exceed one minute's allowance, so a 429 is an
+# expected, temporary condition: wait the delay the API suggests, then continue where we were.
+RATE_LIMIT_MESSAGE = (
+    "The AI service hit its per-minute embedding limit while indexing this document. "
+    "Please wait a minute and upload again, or try a smaller file."
+)
+_RETRY_SECONDS = re.compile(r"retry in ([0-9.]+)\s*s|retryDelay['\"]?\s*:\s*['\"]?([0-9.]+)s", re.I)
+_MAX_RETRIES_PER_BATCH = 4
+_MAX_WAIT_SECONDS = 70.0
+
+
+def _is_rate_limit(exc: Exception) -> bool:
+    text = str(exc)
+    return "RESOURCE_EXHAUSTED" in text or "429" in text
+
+
+def _suggested_delay(exc: Exception, attempt: int) -> float:
+    """The wait the API asked for (RetryInfo / 'Please retry in Ns'), else exponential backoff."""
+    match = _RETRY_SECONDS.search(str(exc))
+    if match:
+        try:
+            return min(_MAX_WAIT_SECONDS, float(match.group(1) or match.group(2)) + 1.0)
+        except (TypeError, ValueError):
+            pass
+    return min(_MAX_WAIT_SECONDS, 15.0 * (2 ** attempt)) + random.uniform(0, 2)
+
 
 class GeminiEmbeddingClient:
     """Client for generating text embeddings using Google Gemini API."""
@@ -22,6 +53,30 @@ class GeminiEmbeddingClient:
                 self.client = genai.Client(api_key=self.api_key)
             except Exception as e:
                 logger.warning(f"Failed to initialize Google GenAI Client: {e}")
+
+    def _embed_batch(self, batch: List[str]) -> List[List[float]]:
+        """Embed one batch, waiting out per-minute rate limits instead of failing the document."""
+        for attempt in range(_MAX_RETRIES_PER_BATCH + 1):
+            try:
+                response = self.client.models.embed_content(
+                    model=settings.EMBEDDING_MODEL,
+                    contents=batch,
+                )
+                vectors = [e.values for e in (response.embeddings or [])]
+                if len(vectors) != len(batch):
+                    raise ValueError("Unexpected response format from Gemini embed_content")
+                return vectors
+            except Exception as e:
+                if _is_rate_limit(e) and attempt < _MAX_RETRIES_PER_BATCH:
+                    delay = _suggested_delay(e, attempt)
+                    logger.warning(
+                        f"Gemini embedding rate limit hit; waiting {delay:.0f}s before retrying "
+                        f"(attempt {attempt + 1} of {_MAX_RETRIES_PER_BATCH})"
+                    )
+                    time.sleep(delay)
+                    continue
+                raise
+        raise RuntimeError("unreachable")  # the loop always returns or raises
 
     def embed_texts(self, texts: List[str], *, strict: bool = False) -> List[List[float]]:
         """
@@ -38,19 +93,14 @@ class GeminiEmbeddingClient:
                 embeddings: List[List[float]] = []
                 batch_size = 50
                 for i in range(0, len(texts), batch_size):
-                    batch = texts[i:i + batch_size]
-                    response = self.client.models.embed_content(
-                        model=settings.EMBEDDING_MODEL,
-                        contents=batch,
-                    )
-                    vectors = [e.values for e in (response.embeddings or [])]
-                    if len(vectors) != len(batch):
-                        raise ValueError("Unexpected response format from Gemini embed_content")
-                    embeddings.extend(vectors)
+                    embeddings.extend(self._embed_batch(texts[i:i + batch_size]))
                 return embeddings
             except Exception as e:
                 logger.error(f"Error calling Gemini Embedding API: {e}")
                 if strict:
+                    # Students see this message, so keep it human for the common quota case.
+                    if _is_rate_limit(e):
+                        raise RuntimeError(RATE_LIMIT_MESSAGE) from e
                     raise RuntimeError(f"Embedding service failed: {e}") from e
                 return [self._fallback_embedding(t) for t in texts]
 

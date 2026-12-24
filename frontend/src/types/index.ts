@@ -1,3 +1,6 @@
+import type { VisualizationSpec } from '../components/viz/types';
+import type { AudioCue, BoardItem } from '../components/board/types';
+
 export interface SourceReference {
   document_id: string;
   filename: string;
@@ -11,6 +14,14 @@ export interface Message {
   role: 'user' | 'assistant';
   content: string;
   sources?: SourceReference[];
+  /** Validated visualization specs; [[viz:N]] markers in `content` point into this array. */
+  visuals?: VisualizationSpec[];
+  /** What the tutor wrote and drew while saying this, in order. */
+  board?: BoardItem[];
+  /** Voice lessons: when to draw each board item (same order as `board`). */
+  cues?: (AudioCue | null)[];
+  /** Arrived during this visit rather than from history, so the board animates it. */
+  live?: boolean;
   created_at?: string;
   feedback?: 1 | -1 | null;
   /** Spoken transcript: render as plain text, not markdown/math. */
